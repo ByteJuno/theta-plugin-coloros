@@ -14,11 +14,11 @@ import io.github.bytejuno.thetacore.sdk.ThetaPlugin
  * Registers the native multi-level ThetaUi settings page and ColorOS AI Memory Agent tools.
  */
 class ColorOsSuitePlugin : ThetaPlugin {
-    override fun onLoad(context: PluginContext) {
-        val memoryClient = ColorOsMemoryBridgeClient.fromContext(context)
-        context.register(ColorOsSettingsPage(context, memoryClient))
-        context.register(ColorOsMemorySearchTool(memoryClient))
-        context.register(ColorOsMemoryGetTool(memoryClient))
+    override suspend fun onEnable(ctx: PluginContext) {
+        val memoryClient = ColorOsMemoryBridgeClient.fromContext(ctx)
+        ctx.register(ColorOsSettingsPage(ctx, memoryClient))
+        ctx.register(ColorOsMemorySearchTool(memoryClient))
+        ctx.register(ColorOsMemoryGetTool(memoryClient))
     }
 }
 
