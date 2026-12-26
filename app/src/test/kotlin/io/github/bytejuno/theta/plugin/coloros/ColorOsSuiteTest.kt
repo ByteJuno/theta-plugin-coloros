@@ -2,6 +2,7 @@ package io.github.bytejuno.theta.plugin.coloros
 
 import io.github.bytejuno.theta.plugin.coloros.hook.BreenoActivityPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.ColorDirectPolicy
+import io.github.bytejuno.theta.plugin.coloros.hook.PowerKeyHaptic
 import io.github.bytejuno.theta.plugin.coloros.hook.VirtualDisplayPatchPolicy
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryBridgeClient
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryGetTool
@@ -22,6 +23,45 @@ import java.nio.file.Files
 class ColorOsSuiteTest {
     private val env = ToolEnv("run-1", "session-1", "call-1", false, { _, _ -> })
     private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+
+    @Test
+    fun powerKeyHapticUsesPolicyWrapperThenFallsBackToWindowManager() {
+        val wrapperCalls = mutableListOf<Pair<Int, String>>()
+        val pwmCalls = mutableListOf<Pair<Int, String>>()
+        class Wrapper {
+            fun performHapticFeedback(effect: Int, reason: String): Boolean {
+                wrapperCalls += effect to reason
+                return true
+            }
+        }
+        class PwmWithWrapper {
+            fun getWrapper(): Wrapper = Wrapper()
+            fun performHapticFeedback(effect: Int, reason: String) {
+                pwmCalls += effect to reason
+            }
+        }
+        class PwmDirect {
+            fun performHapticFeedback(effect: Int, reason: String) {
+                pwmCalls += effect to reason
+            }
+        }
+        class PwmDisabled {
+            fun performHapticFeedback(effect: Int, reason: String): Boolean = false
+        }
+
+        assertTrue(PowerKeyHaptic.invoke(PwmWithWrapper()))
+        assertEquals(1, wrapperCalls.size)
+        assertEquals(PowerKeyHaptic.EFFECT_LONG_PRESS, wrapperCalls.single().first)
+        assertEquals(PowerKeyHaptic.REASON, wrapperCalls.single().second)
+        assertTrue(pwmCalls.isEmpty())
+
+        assertTrue(PowerKeyHaptic.invoke(PwmDirect()))
+        assertEquals(1, pwmCalls.size)
+        assertEquals(PowerKeyHaptic.EFFECT_LONG_PRESS, pwmCalls.single().first)
+
+        assertFalse(PowerKeyHaptic.invoke(PwmDisabled()))
+        assertFalse(PowerKeyHaptic.invoke(null))
+    }
 
     @Test
     fun configParsesLegacySwitchValuesAndThetaPowerStandDown() {
