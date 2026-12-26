@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteConfig
 import io.github.bytejuno.theta.plugin.coloros.TriggerDebouncer
+import io.github.bytejuno.thetacore.sdk.HookCall
 import io.github.bytejuno.thetacore.sdk.HookEnvironment
 import java.util.Locale
 
@@ -180,44 +181,118 @@ internal object ColorDirectHook {
 }
 
 /**
- * Intercepts ColorOS SystemUI bottom-bar / corner assistant gestures (`AssistManager.startAssist`)
- * and wakes Theta with optional native ColorOS `VibrationHelper` haptic feedback.
- * Strictly wakes Theta — never Google/Gemini.
+ * Selects the SystemUI assist entry points that cover bottom-bar / corner assistant gestures.
+ *
+ * ColorOS 17 compiles AssistManager's Kotlin entry as `startAssist$1(Bundle)` and funnels the
+ * gesture through `startAssistInternal(Context, Bundle, ComponentName, boolean)`, so matching the
+ * AOSP name `startAssist` alone resolved zero methods and left the SystemUI slot in ERROR.
+ */
+internal object SystemUiAssistantHookPolicy {
+    const val ASSIST_MANAGER = "com.android.systemui.assist.AssistManager"
+    const val NAV_BAR_HELPER = "com.android.systemui.navigationbar.NavBarHelper"
+
+    fun matches(className: String, methodName: String): Boolean = when (className) {
+        ASSIST_MANAGER -> methodName == "startAssist" ||
+            methodName == "startAssistInternal" ||
+            methodName.startsWith("startAssist$")
+        NAV_BAR_HELPER -> methodName == "startAssistant"
+        else -> false
+    }
+}
+
+/**
+ * Intercepts ColorOS SystemUI bottom-bar / corner assistant gestures (`AssistManager` entry points
+ * and `NavBarHelper.startAssistant`) and wakes Theta with optional native ColorOS `VibrationHelper`
+ * haptic feedback. Strictly wakes Theta — never Google/Gemini.
  */
 internal object SystemUiNavAssistHook {
-    private const val ASSIST_MANAGER = "com.android.systemui.assist.AssistManager"
     private const val OPLUS_VIBRATION_HELPER = "com.oplus.systemui.navigationbar.gesture.VibrationHelper"
     private val debouncer = TriggerDebouncer(minIntervalMs = 700L)
 
+    private val hookClasses = listOf(
+        SystemUiAssistantHookPolicy.ASSIST_MANAGER,
+        SystemUiAssistantHookPolicy.NAV_BAR_HELPER,
+    )
+
     fun install(env: HookEnvironment): Int {
-        val count = HookReflect.beforeOverloadsOrSingle(
-            env = env,
-            className = ASSIST_MANAGER,
-            methodName = "startAssist",
-            fallbackParams = listOf("android.os.Bundle"),
-        ) { call ->
-            val ctx = (HookReflect.findFieldValue(call.thisObject, "mContext") as? Context)
-                ?: (env.appContext as? Context)
-                ?: return@beforeOverloadsOrSingle
-            val cfg = ColorOsSuiteConfig.readFromResolver(ctx.contentResolver)
-            if (!cfg.sysuiNavEnabled) return@beforeOverloadsOrSingle
-            if (!debouncer.tryAcquire()) {
-                call.returnEarly(null)
-                return@beforeOverloadsOrSingle
+        var count = 0
+        for (className in hookClasses) {
+            val clazz = loadTargetClass(env, className)
+            if (clazz == null) {
+                env.logDiagnostic("SystemUiNavAssistHook class missing: $className")
+                continue
             }
-            val bundle = call.args.firstOrNull() as? Bundle
-            val initialText = bundle?.getString(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-            if (cfg.sysuiHaptic) {
-                triggerOplusNavVibration(ctx, env.classLoader)
+            val methods = runCatching { clazz.declaredMethods.toList() }.getOrDefault(emptyList())
+                .filter { SystemUiAssistantHookPolicy.matches(className, it.name) }
+            if (methods.isEmpty()) {
+                val declared = runCatching {
+                    clazz.declaredMethods.joinToString(",") { it.name }
+                }.getOrDefault("")
+                env.logDiagnostic("SystemUiNavAssistHook no match on $className; declared=[${declared.take(300)}]")
+                continue
             }
-            val launched = ColorOsSuiteConfig.launchWakeup(env, ctx, initialText = initialText)
-            if (launched) {
-                env.logDiagnostic("SystemUI[startAssist] launched Theta")
-                call.returnEarly(null)
+            env.logDiagnostic(
+                "SystemUiNavAssistHook $className methods=" + methods.joinToString(",") { it.name },
+            )
+            for (method in methods) {
+                val hooked = runCatching {
+                    env.beforeDeclaredMethod(method) { call -> onAssistEntry(env, call) }
+                    true
+                }.getOrElse {
+                    env.logDiagnostic(
+                        "SystemUiNavAssistHook hook failed ${clazz.simpleName}.${method.name}: " +
+                            "${it.javaClass.simpleName}: ${it.message}",
+                    )
+                    false
+                }
+                if (hooked) count += 1
             }
+        }
+        if (count == 0) {
+            // Legacy fallback for ROM builds that still declare the plain AOSP `startAssist`.
+            count += HookReflect.beforeOverloadsOrSingle(
+                env = env,
+                className = SystemUiAssistantHookPolicy.ASSIST_MANAGER,
+                methodName = "startAssist",
+                fallbackParams = listOf("android.os.Bundle"),
+            ) { call -> onAssistEntry(env, call) }
         }
         env.logDiagnostic("SystemUiNavAssistHook installed=$count")
         return count
+    }
+
+    private fun loadTargetClass(env: HookEnvironment, className: String): Class<*>? {
+        env.classLoader?.let { loader ->
+            runCatching { Class.forName(className, false, loader) }.getOrNull()?.let { return it }
+        }
+        (env.appContext as? Context)?.classLoader?.let { loader ->
+            runCatching { Class.forName(className, false, loader) }.getOrNull()?.let { return it }
+        }
+        return runCatching { Class.forName(className) }.getOrNull()
+    }
+
+    private fun onAssistEntry(env: HookEnvironment, call: HookCall) {
+        val args = call.args
+        val context = (args.firstOrNull { it is Context } as? Context)
+            ?: (HookReflect.findFieldValue(call.thisObject, "mContext") as? Context)
+            ?: (env.appContext as? Context)
+            ?: return
+        val cfg = ColorOsSuiteConfig.readFromResolver(context.contentResolver)
+        if (!cfg.sysuiNavEnabled) return
+        if (!debouncer.tryAcquire()) {
+            call.returnEarly(null)
+            return
+        }
+        val bundle = args.firstOrNull { it is Bundle } as? Bundle
+        val initialText = bundle?.getString(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        if (cfg.sysuiHaptic) {
+            triggerOplusNavVibration(context, env.classLoader)
+        }
+        val launched = ColorOsSuiteConfig.launchWakeup(env, context, initialText = initialText)
+        if (launched) {
+            env.logDiagnostic("SystemUI[assist] launched Theta")
+            call.returnEarly(null)
+        }
     }
 
     private fun triggerOplusNavVibration(context: Context, loader: ClassLoader?) {
