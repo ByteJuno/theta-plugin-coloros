@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteConfig
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteSettings
-import io.github.bytejuno.theta.plugin.coloros.WakeupMode
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryBridgeClient
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryQueryEngine
 import io.github.bytejuno.thetacore.sdk.HookRuntimeState
@@ -34,7 +33,6 @@ import io.github.bytejuno.thetacore.sdk.ui.ThetaHintText
 import io.github.bytejuno.thetacore.sdk.ui.ThetaLinearProgress
 import io.github.bytejuno.thetacore.sdk.ui.ThetaLinkRow
 import io.github.bytejuno.thetacore.sdk.ui.ThetaPrimaryButton
-import io.github.bytejuno.thetacore.sdk.ui.ThetaRadioRow
 import io.github.bytejuno.thetacore.sdk.ui.ThetaSecondaryButton
 import io.github.bytejuno.thetacore.sdk.ui.ThetaSectionTitle
 import io.github.bytejuno.thetacore.sdk.ui.ThetaSettingsPage
@@ -72,18 +70,18 @@ internal fun ColorOsSettingsScreen(
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var memoryProbeResult by remember { mutableStateOf<String?>(null) }
+    var thetaPowerActive by remember { mutableStateOf(false) }
 
-    suspend fun loadSettingsViaRoot(): ColorOsSuiteSettings = withContext(Dispatchers.IO) {
+    suspend fun loadSettingsViaRoot(): Pair<ColorOsSuiteSettings, Boolean> = withContext(Dispatchers.IO) {
         val keys = listOf(
             ColorOsSuiteConfig.KEY_POWER_MODE,
-            ColorOsSuiteConfig.LEGACY_POWER_MODE,
             ColorOsSuiteConfig.KEY_BREENO_MODE,
             ColorOsSuiteConfig.KEY_DIRECT_MODE,
             ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE,
             ColorOsSuiteConfig.KEY_SYSUI_HAPTIC,
-            ColorOsSuiteConfig.KEY_A11Y_GUARD,
             ColorOsSuiteConfig.KEY_VDISPLAY_PATCH,
             ColorOsSuiteConfig.KEY_AIMEMORY_ENABLED,
+            ColorOsSuiteConfig.KEY_THETA_POWER_PLUGIN,
         )
         val cmd = keys.joinToString("; ") { key ->
             "printf '%s=' '$key'; ${ColorOsSuiteConfig.buildSecureGetCommand(key)}"
@@ -100,9 +98,12 @@ internal fun ColorOsSettingsScreen(
                     }
                 }
             }
-            ColorOsSuiteConfig.readSnapshot { map[it] }
+            ColorOsSuiteConfig.readSnapshot { map[it] } to
+                ColorOsSuiteConfig.isThetaPowerPluginActive { map[it] }
         } else {
-            ColorOsSuiteConfig.readFromResolver(context.appContext.contentResolver)
+            val resolver = context.appContext.contentResolver
+            ColorOsSuiteConfig.readFromResolver(resolver) to
+                ColorOsSuiteConfig.isThetaPowerPluginActive(resolver)
         }
     }
 
@@ -111,11 +112,13 @@ internal fun ColorOsSettingsScreen(
         busy = true
         scope.launch {
             try {
-                settings = loadSettingsViaRoot()
+                val (loadedSettings, powerActive) = loadSettingsViaRoot()
+                settings = loadedSettings
+                thetaPowerActive = powerActive
                 val list = withContext(Dispatchers.IO) {
                     runCatching { context.hooks.refresh() }.getOrDefault(emptyList())
                 }
-                slotStatuses = list.filter { it.id == ColorOsSuiteConfig.PLUGIN_ID || it.target in ColorOsSuiteConfig.ALL_TARGETS }
+                slotStatuses = list.filter { it.id == ColorOsSuiteConfig.PLUGIN_ID }
                     .associateBy { it.target }
                 if (showFeedback) notice = "已刷新 ColorOS Hook 运行态与配置。"
             } catch (cancelled: CancellationException) {
@@ -164,6 +167,7 @@ internal fun ColorOsSettingsScreen(
     when (route) {
         ColorOsRoute.HOME -> HomeDashboardPage(
             settings = settings,
+            thetaPowerActive = thetaPowerActive,
             slotStatuses = slotStatuses,
             busy = busy,
             notice = notice,
@@ -172,20 +176,29 @@ internal fun ColorOsSettingsScreen(
         )
         ColorOsRoute.WAKEUP -> WakeupSubPage(
             settings = settings,
+            thetaPowerActive = thetaPowerActive,
             busy = busy,
             notice = notice,
             onBack = { route = ColorOsRoute.HOME },
-            onSetPower = { mode ->
-                writeSetting(ColorOsSuiteConfig.KEY_POWER_MODE, mode.wireValue, "电源键长按") { it.copy(powerMode = mode) }
+            onSetPower = { enabled ->
+                writeSetting(ColorOsSuiteConfig.KEY_POWER_MODE, if (enabled) "1" else "0", "电源键长按") {
+                    it.copy(powerEnabled = enabled)
+                }
             },
-            onSetBreeno = { mode ->
-                writeSetting(ColorOsSuiteConfig.KEY_BREENO_MODE, mode.wireValue, "小布语音唤醒") { it.copy(breenoMode = mode) }
+            onSetBreeno = { enabled ->
+                writeSetting(ColorOsSuiteConfig.KEY_BREENO_MODE, if (enabled) "1" else "0", "小布语音唤醒") {
+                    it.copy(breenoEnabled = enabled)
+                }
             },
-            onSetDirect = { mode ->
-                writeSetting(ColorOsSuiteConfig.KEY_DIRECT_MODE, mode.wireValue, "小布识屏/直达") { it.copy(directMode = mode) }
+            onSetDirect = { enabled ->
+                writeSetting(ColorOsSuiteConfig.KEY_DIRECT_MODE, if (enabled) "1" else "0", "小布识屏/直达") {
+                    it.copy(directEnabled = enabled)
+                }
             },
-            onSetSysuiNav = { mode ->
-                writeSetting(ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE, mode.wireValue, "导航栏手势唤醒") { it.copy(sysuiNavMode = mode) }
+            onSetSysuiNav = { enabled ->
+                writeSetting(ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE, if (enabled) "1" else "0", "导航栏手势唤醒") {
+                    it.copy(sysuiNavEnabled = enabled)
+                }
             },
             onSetSysuiHaptic = { enabled ->
                 writeSetting(ColorOsSuiteConfig.KEY_SYSUI_HAPTIC, if (enabled) "1" else "0", "原生马达震动") { it.copy(sysuiHaptic = enabled) }
@@ -207,11 +220,6 @@ internal fun ColorOsSettingsScreen(
             busy = busy,
             notice = notice,
             onBack = { route = ColorOsRoute.HOME },
-            onSetA11yGuard = { enabled ->
-                writeSetting(ColorOsSuiteConfig.KEY_A11Y_GUARD, if (enabled) "1" else "0", "无障碍保活守护") {
-                    it.copy(a11yGuardEnabled = enabled)
-                }
-            },
             onSetVirtualDisplayPatch = { enabled ->
                 writeSetting(ColorOsSuiteConfig.KEY_VDISPLAY_PATCH, if (enabled) "1" else "0", "后台虚拟屏兼容补丁") {
                     it.copy(virtualDisplayPatchEnabled = enabled)
@@ -262,42 +270,6 @@ internal fun ColorOsSettingsScreen(
             notice = notice,
             onBack = { route = ColorOsRoute.HOME },
             onRefresh = { refreshAll(showFeedback = true) },
-            onMigrateLegacy = {
-                if (busy) return@DiagnosticsSubPage
-                busy = true
-                notice = null
-                scope.launch {
-                    try {
-                        val cmd = "${ColorOsSuiteConfig.buildSecureGetCommand(ColorOsSuiteConfig.LEGACY_POWER_MODE)}"
-                        val res = withContext(Dispatchers.IO) {
-                            context.terminal.exec(cmd, mode = TerminalMode.ROOT, timeoutMs = 8_000L)
-                        }
-                        val legacy = res.stdout.trim().takeUnless { it.isBlank() || it == "null" }
-                        if (legacy != null) {
-                            val mode = ColorOsSuiteConfig.parseWakeupMode(legacy, WakeupMode.ASSIST)
-                            val putRes = withContext(Dispatchers.IO) {
-                                context.terminal.exec(
-                                    ColorOsSuiteConfig.buildSecurePutCommand(ColorOsSuiteConfig.KEY_POWER_MODE, mode.wireValue),
-                                    mode = TerminalMode.ROOT,
-                                    timeoutMs = 8_000L,
-                                )
-                            }
-                            if (putRes.isSuccess) {
-                                settings = settings.copy(powerMode = mode)
-                                notice = "已从旧插件迁移电源键配置：${mode.label()}"
-                            } else {
-                                notice = "迁移写入失败，请检查 Root 权限。"
-                            }
-                        } else {
-                            notice = "未检测到旧版 coloroswakeup 的遗留配置。"
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } finally {
-                        busy = false
-                    }
-                }
-            },
         )
     }
 }
@@ -306,6 +278,7 @@ internal fun ColorOsSettingsScreen(
 @Composable
 private fun HomeDashboardPage(
     settings: ColorOsSuiteSettings,
+    thetaPowerActive: Boolean,
     slotStatuses: Map<String, HookSlotStatus>,
     busy: Boolean,
     notice: String?,
@@ -320,6 +293,9 @@ private fun HomeDashboardPage(
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let {
             ThetaText(it, Modifier.padding(horizontal = 4.dp), role = ThetaTextRole.BODY_SMALL, color = ThetaUi.tokens.primary)
+        }
+        if (thetaPowerActive) {
+            ThetaHintText("检测到 Theta Power 插件已启用电源键唤醒：本套件的电源键 Hook 已自动让位，避免重复唤醒；其余触发源不受影响。")
         }
         ThetaCard {
             Column(
@@ -359,13 +335,13 @@ private fun HomeDashboardPage(
         ThetaCard {
             ThetaLinkRow(
                 title = "唤醒与快捷手势",
-                summary = "电源键：${settings.powerMode.label()} · 小布：${settings.breenoMode.label()} · 识屏：${settings.directMode.label()}",
+                summary = "电源键：${flagLabel(settings.powerEnabled && !thetaPowerActive)} · 小布：${flagLabel(settings.breenoEnabled)} · 识屏：${flagLabel(settings.directEnabled)} · 手势：${flagLabel(settings.sysuiNavEnabled)}",
                 onClick = { onNavigate(ColorOsRoute.WAKEUP) },
             )
             ThetaDivider()
             ThetaLinkRow(
-                title = "系统守护与虚拟屏",
-                summary = "无障碍防杀：${flagLabel(settings.a11yGuardEnabled)} · 虚拟屏补丁：${flagLabel(settings.virtualDisplayPatchEnabled)}",
+                title = "虚拟屏兼容补丁",
+                summary = "后台虚拟屏补丁：${flagLabel(settings.virtualDisplayPatchEnabled)}",
                 onClick = { onNavigate(ColorOsRoute.SYSTEM_GUARDS) },
             )
             ThetaDivider()
@@ -377,13 +353,13 @@ private fun HomeDashboardPage(
             ThetaDivider()
             ThetaLinkRow(
                 title = "LSPosed 作用域与实时日志",
-                summary = "逐槽位诊断状态、日志排查与旧插件配置迁移",
+                summary = "逐槽位诊断状态与实时日志",
                 onClick = { onNavigate(ColorOsRoute.DIAGNOSTICS) },
             )
         }
 
         ThetaHintText(
-            "提示：请先在 Theta 扩展详情页点击「发布内嵌 Hook」，并在 LSPosed 管理器中勾选本模块所需作用域（系统框架、系统界面、小布助手、小布识屏、小布记忆），重启后生效；模式开关修改实时生效无需重启。",
+            "提示：请先在 Theta 扩展详情页点击「发布内嵌 Hook」，并在 LSPosed 管理器中勾选本模块所需作用域（系统框架、系统界面、小布助手、小布识屏、小布记忆），重启后生效；开关修改实时生效无需重启。唤醒目标与无障碍保活请统一使用 Theta 内置设置。",
         )
     }
 }
@@ -391,13 +367,14 @@ private fun HomeDashboardPage(
 @Composable
 private fun WakeupSubPage(
     settings: ColorOsSuiteSettings,
+    thetaPowerActive: Boolean,
     busy: Boolean,
     notice: String?,
     onBack: () -> Unit,
-    onSetPower: (WakeupMode) -> Unit,
-    onSetBreeno: (WakeupMode) -> Unit,
-    onSetDirect: (WakeupMode) -> Unit,
-    onSetSysuiNav: (WakeupMode) -> Unit,
+    onSetPower: (Boolean) -> Unit,
+    onSetBreeno: (Boolean) -> Unit,
+    onSetDirect: (Boolean) -> Unit,
+    onSetSysuiNav: (Boolean) -> Unit,
     onSetSysuiHaptic: (Boolean) -> Unit,
     onTestWakeup: () -> Unit,
 ) {
@@ -406,44 +383,60 @@ private fun WakeupSubPage(
         notice?.let {
             ThetaText(it, Modifier.padding(horizontal = 4.dp), role = ThetaTextRole.BODY_SMALL, color = ThetaUi.tokens.primary)
         }
-        WakeupModeCard("电源键长按唤醒（system）", settings.powerMode, !busy, onSetPower)
-        WakeupModeCard("小布语音 & 耳机唤醒（com.heytap.speechassist）", settings.breenoMode, !busy, onSetBreeno)
-        WakeupModeCard("ColorOS 识屏 / 小布直达（com.coloros.colordirectservice）", settings.directMode, !busy, onSetDirect)
-        WakeupModeCard("SystemUI 导航栏手势唤醒（com.android.systemui）", settings.sysuiNavMode, !busy, onSetSysuiNav)
+        if (thetaPowerActive) {
+            ThetaHintText("检测到 Theta Power 插件已启用电源键唤醒：本套件电源键 Hook 已自动让位，避免重复唤醒。如需由本插件接管，请先在 Theta Power 中关闭唤醒。")
+        }
+        ThetaSectionTitle("唤醒触发源")
+        ThetaCard {
+            ThetaSwitchRow(
+                title = "电源键长按唤醒（system）",
+                subtitle = if (thetaPowerActive) {
+                    "已被 Theta Power 插件接管，本插件自动让位"
+                } else {
+                    "长按电源键唤起 Theta；打开快捷问答还是完整聊天由 Theta 内置「助手唤醒」设置决定"
+                },
+                checked = settings.powerEnabled,
+                onCheckedChange = onSetPower,
+                enabled = !busy && !thetaPowerActive,
+            )
+            ThetaDivider()
+            ThetaSwitchRow(
+                title = "小布语音 & 耳机唤醒（com.heytap.speechassist）",
+                subtitle = "拦截小布语音触发并交给 Theta，保留识别到的语音文本",
+                checked = settings.breenoEnabled,
+                onCheckedChange = onSetBreeno,
+                enabled = !busy,
+            )
+            ThetaDivider()
+            ThetaSwitchRow(
+                title = "ColorOS 识屏 / 小布直达（com.coloros.colordirectservice）",
+                subtitle = "拦截识屏/直达触发并交给 Theta，附带识别到的文本",
+                checked = settings.directEnabled,
+                onCheckedChange = onSetDirect,
+                enabled = !busy,
+            )
+            ThetaDivider()
+            ThetaSwitchRow(
+                title = "SystemUI 导航栏手势唤醒（com.android.systemui）",
+                subtitle = "拦截导航栏/角落助手手势；只会唤起 Theta，不会拉起 Google/Gemini",
+                checked = settings.sysuiNavEnabled,
+                onCheckedChange = onSetSysuiNav,
+                enabled = !busy,
+            )
+        }
         ThetaCard {
             ThetaSwitchRow(
                 title = "导航栏手势唤醒启用原生震动反馈",
                 subtitle = "调用 ColorOS VibrationHelper 线性马达轻震",
                 checked = settings.sysuiHaptic,
                 onCheckedChange = onSetSysuiHaptic,
-                enabled = !busy && settings.sysuiNavMode != WakeupMode.OFF,
+                enabled = !busy && settings.sysuiNavEnabled,
             )
         }
         ThetaPrimaryButton(onClick = onTestWakeup, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             ThetaText("测试拉起 Theta 快捷唤醒")
         }
-    }
-}
-
-@Composable
-private fun WakeupModeCard(
-    sectionTitle: String,
-    selected: WakeupMode,
-    enabled: Boolean,
-    onSelect: (WakeupMode) -> Unit,
-) {
-    ThetaSectionTitle(sectionTitle)
-    ThetaCard {
-        WakeupMode.entries.forEachIndexed { index, mode ->
-            if (index > 0) ThetaDivider()
-            ThetaRadioRow(
-                label = mode.label(),
-                subtitle = mode.description(),
-                selected = selected == mode,
-                enabled = enabled,
-                onClick = { if (selected != mode) onSelect(mode) },
-            )
-        }
+        ThetaHintText("唤醒后打开底部快捷提问还是完整聊天、是否自动开始语音听写，统一由 Theta 内置「设置 → 语音与朗读 → 助手唤醒」控制；本插件只保留各触发源的启用开关，不再重复保存目标界面。")
     }
 }
 
@@ -453,33 +446,25 @@ private fun SystemGuardsSubPage(
     busy: Boolean,
     notice: String?,
     onBack: () -> Unit,
-    onSetA11yGuard: (Boolean) -> Unit,
     onSetVirtualDisplayPatch: (Boolean) -> Unit,
 ) {
-    ThetaSettingsPage(title = "系统守护与虚拟屏", onBack = onBack) {
+    ThetaSettingsPage(title = "虚拟屏兼容补丁", onBack = onBack) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let {
             ThetaText(it, Modifier.padding(horizontal = 4.dp), role = ThetaTextRole.BODY_SMALL, color = ThetaUi.tokens.primary)
         }
-        ThetaSectionTitle("system_server 增强补丁")
+        ThetaSectionTitle("system_server 兼容补丁")
         ThetaCard {
             ThetaSwitchRow(
-                title = "无障碍服务防杀守护",
-                subtitle = "监控 ENABLED_ACCESSIBILITY_SERVICES，被 ColorOS 后台误清理时自动恢复 ThetaAccessibilityService",
-                checked = settings.a11yGuardEnabled,
-                onCheckedChange = onSetA11yGuard,
-                enabled = !busy,
-            )
-            ThetaDivider()
-            ThetaSwitchRow(
                 title = "后台虚拟屏系统兼容补丁",
-                subtitle = "在 DisplayManagerService 与 ATMS 中为「Theta background」保留信任与触控标志，避免后台自动任务被 ColorOS 拦截",
+                subtitle = "在 DisplayManagerService 中为「Theta background」补充信任与触控标志，避免后台自动任务被 ColorOS 拦截；直接修改原配置的 flags，不重建对象、不覆盖 surface",
                 checked = settings.virtualDisplayPatchEnabled,
                 onCheckedChange = onSetVirtualDisplayPatch,
                 enabled = !busy,
             )
         }
-        ThetaHintText("以上两项运行在 system_server 作用域中。首次开启需确保 LSPosed 已勾选「系统框架」并重启系统。")
+        ThetaHintText("无障碍保活已交给 Theta 内置功能：请在 Theta「设置 → 设备权限 → 屏幕控制与 Root → 无障碍增强」中开启「无障碍自动保持」，本插件不再维护重复的无障碍守护。")
+        ThetaHintText("虚拟屏补丁运行在 system_server 作用域中。首次开启需确保 LSPosed 已勾选「系统框架」并重启系统。")
     }
 }
 
@@ -526,7 +511,6 @@ private fun DiagnosticsSubPage(
     notice: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onMigrateLegacy: () -> Unit,
 ) {
     ThetaSettingsPage(title = "Hook 状态与诊断日志", onBack = onBack) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
@@ -537,9 +521,6 @@ private fun DiagnosticsSubPage(
             Column(Modifier.fillMaxWidth().padding(ThetaUi.tokens.pageInset), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThetaPrimaryButton(onClick = onRefresh, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     ThetaText("刷新全部 5 个槽位状态")
-                }
-                ThetaSecondaryButton(onClick = onMigrateLegacy, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                    ThetaText("从旧版 coloroswakeup 迁移配置")
                 }
             }
         }
@@ -576,18 +557,6 @@ private fun DiagnosticsSubPage(
             }
         }
     }
-}
-
-private fun WakeupMode.label(): String = when (this) {
-    WakeupMode.ASSIST -> "快捷唤醒（语音/浮窗）"
-    WakeupMode.MAIN -> "打开 Theta 主界面"
-    WakeupMode.OFF -> "关闭（保留系统原行为）"
-}
-
-private fun WakeupMode.description(): String = when (this) {
-    WakeupMode.ASSIST -> "拉起 Theta AssistActivity 快捷问答或语音输入"
-    WakeupMode.MAIN -> "直接切换到 Theta 完整聊天主界面"
-    WakeupMode.OFF -> "不拦截，由 ColorOS 原生处理"
 }
 
 private fun flagLabel(on: Boolean): String = if (on) "开启" else "关闭"

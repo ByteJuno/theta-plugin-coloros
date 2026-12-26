@@ -19,7 +19,6 @@ class ColorOsSuiteHook : HookPlugin {
             ColorOsSuiteConfig.TARGET_SYSTEM, "system_server", "android" -> {
                 totalInstalled += PowerKeyWakeupHook.install(environment)
                 totalInstalled += VirtualDisplayPatchHook.install(environment)
-                totalInstalled += AccessibilityGuardHook.install(environment)
             }
             ColorOsSuiteConfig.TARGET_SYSTEMUI -> {
                 totalInstalled += SystemUiNavAssistHook.install(environment)

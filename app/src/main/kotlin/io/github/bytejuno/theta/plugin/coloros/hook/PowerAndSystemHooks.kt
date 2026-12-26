@@ -1,20 +1,14 @@
 package io.github.bytejuno.theta.plugin.coloros.hook
 
 import android.content.Context
-import android.database.ContentObserver
 import android.hardware.display.VirtualDisplayConfig
 import android.os.Binder
-import android.os.Handler
-import android.os.Looper
 import android.os.Message
-import android.provider.Settings
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteConfig
 import io.github.bytejuno.theta.plugin.coloros.TriggerDebouncer
-import io.github.bytejuno.theta.plugin.coloros.WakeupMode
 import io.github.bytejuno.thetacore.sdk.HookEnvironment
 import io.github.bytejuno.thetacore.sdk.HookMethodCallback
 import java.lang.reflect.Field
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal object HookReflect {
     fun findFieldValue(instance: Any?, vararg fieldNames: String): Any? {
@@ -44,6 +38,24 @@ internal object HookReflect {
                 return runCatching {
                     field.isAccessible = true
                     field.setBoolean(instance, value)
+                    true
+                }.getOrDefault(false)
+            }
+            current = current.superclass
+        }
+        return false
+    }
+
+    /** Updates an existing int field in place so the rest of the object stays untouched. */
+    fun setIntField(instance: Any?, fieldName: String, value: Int): Boolean {
+        if (instance == null) return false
+        var current: Class<*>? = instance.javaClass
+        while (current != null) {
+            val field = runCatching { current.getDeclaredField(fieldName) }.getOrNull()
+            if (field != null && (field.type == Int::class.javaPrimitiveType || field.type == Int::class.java)) {
+                return runCatching {
+                    field.isAccessible = true
+                    field.setInt(instance, value)
                     true
                 }.getOrDefault(false)
             }
@@ -90,14 +102,19 @@ internal object HookReflect {
 }
 
 /**
- * ColorOS system_server long-press power key hook:
- * intercepts PhoneWindowManagerExtImpl.startSpeech and OplusSpeechHandler.handleMessage
- * to wake Theta directly without triggering Breeno or showing the shutdown dialog.
+ * ColorOS system_server long-press power key hook.
+ *
+ * Only the Breeno assist message (`what == 0x3f3`) is ever intercepted; all other handler messages
+ * pass through untouched. Wake destination/auto-voice are decided by Theta's built-in
+ * 「助手唤醒」 settings — this hook only decides whether the power key wakes Theta at all.
+ * If the dedicated Theta Power plugin has an active mode, this hook automatically stands down so
+ * the power key is never handled twice.
  */
 internal object PowerKeyWakeupHook {
     private const val PWM_EXT = "com.android.server.policy.PhoneWindowManagerExtImpl"
     private const val SPEECH_HANDLER = "com.android.server.policy.PhoneWindowManagerExtImpl\$OplusSpeechHandler"
     private const val HAPTIC_REASON = "Theta - Power Assist"
+    private const val ASSIST_MSG_WHAT = 0x3f3
 
     private val debouncer = TriggerDebouncer(minIntervalMs = 800L)
 
@@ -111,24 +128,30 @@ internal object PowerKeyWakeupHook {
             fallbackParams = listOf("android.os.Message"),
         ) { call ->
             val msg = call.args.firstOrNull() as? Message ?: return@beforeOverloadsOrSingle
+            // Never swallow unrelated messages handled by OplusSpeechHandler.
+            if (msg.what != ASSIST_MSG_WHAT) return@beforeOverloadsOrSingle
             val outer = HookReflect.findFieldValue(call.thisObject, "this\$0")
             val pwm = HookReflect.findFieldValue(outer, "mPhoneWindowManager")
                 ?: HookReflect.findFieldValue(call.thisObject, "mPhoneWindowManager")
             val ctx = (HookReflect.findFieldValue(pwm, "mContext") as? Context) ?: HookReflect.findSystemContext()
-            val mode = ColorOsSuiteConfig.readFromResolver(ctx?.contentResolver).powerMode
-            if (mode == WakeupMode.OFF || ctx == null) return@beforeOverloadsOrSingle
+                ?: return@beforeOverloadsOrSingle
+            val resolver = ctx.contentResolver
+            if (!ColorOsSuiteConfig.readFromResolver(resolver).powerEnabled) return@beforeOverloadsOrSingle
+            if (ColorOsSuiteConfig.isThetaPowerPluginActive(resolver)) return@beforeOverloadsOrSingle
 
-            if (debouncer.tryAcquire()) {
-                val launched = ColorOsSuiteConfig.launchTheta(env, ctx, mode)
-                if (launched) {
-                    HookReflect.setBooleanField(outer, "mSpeechLongPressHandled", true)
-                    triggerHapticIfAvailable(pwm)
-                    env.logDiagnostic("PowerKey[handler msg=${msg.what}] launched Theta mode=${mode.wireValue}")
-                    call.returnEarly(null)
-                }
-            } else {
-                // Suppress duplicate speech handler wakeups inside debounce window.
+            if (!debouncer.tryAcquire()) {
+                // Duplicate assist message from the same physical long press inside the debounce window.
                 call.returnEarly(null)
+                return@beforeOverloadsOrSingle
+            }
+            val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
+            if (launched) {
+                HookReflect.setBooleanField(outer, "mSpeechLongPressHandled", true)
+                triggerHapticIfAvailable(pwm)
+                env.logDiagnostic("PowerKey[handler msg=0x${msg.what.toString(16)}] launched Theta")
+                call.returnEarly(null)
+            } else {
+                env.logDiagnostic("PowerKey[handler] launch failed; leaving system handler untouched")
             }
         }
 
@@ -140,19 +163,23 @@ internal object PowerKeyWakeupHook {
         ) { call ->
             val pwm = HookReflect.findFieldValue(call.thisObject, "mPhoneWindowManager")
             val ctx = (HookReflect.findFieldValue(pwm, "mContext") as? Context) ?: HookReflect.findSystemContext()
-            val mode = ColorOsSuiteConfig.readFromResolver(ctx?.contentResolver).powerMode
-            if (mode == WakeupMode.OFF || ctx == null) return@beforeOverloadsOrSingle
+                ?: return@beforeOverloadsOrSingle
+            val resolver = ctx.contentResolver
+            if (!ColorOsSuiteConfig.readFromResolver(resolver).powerEnabled) return@beforeOverloadsOrSingle
+            if (ColorOsSuiteConfig.isThetaPowerPluginActive(resolver)) return@beforeOverloadsOrSingle
 
-            if (debouncer.tryAcquire()) {
-                val launched = ColorOsSuiteConfig.launchTheta(env, ctx, mode)
-                if (launched) {
-                    HookReflect.setBooleanField(call.thisObject, "mSpeechLongPressHandled", true)
-                    triggerHapticIfAvailable(pwm)
-                    env.logDiagnostic("PowerKey[startSpeech] launched Theta mode=${mode.wireValue}")
-                    call.returnEarly(null)
-                }
-            } else {
+            if (!debouncer.tryAcquire()) {
                 call.returnEarly(null)
+                return@beforeOverloadsOrSingle
+            }
+            val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
+            if (launched) {
+                HookReflect.setBooleanField(call.thisObject, "mSpeechLongPressHandled", true)
+                triggerHapticIfAvailable(pwm)
+                env.logDiagnostic("PowerKey[startSpeech] launched Theta")
+                call.returnEarly(null)
+            } else {
+                env.logDiagnostic("PowerKey[startSpeech] launch failed; leaving system handler untouched")
             }
         }
 
@@ -173,8 +200,8 @@ internal object PowerKeyWakeupHook {
 }
 
 /**
- * Pure helper computing whether a VirtualDisplay creation or permission check belongs to Theta's
- * background automation display ("Theta background").
+ * Pure helper computing whether a VirtualDisplay creation belongs to Theta's background automation
+ * display ("Theta background").
  */
 internal object VirtualDisplayPatchPolicy {
     private const val DISPLAY_FLAG_PUBLIC = 1 shl 0
@@ -199,15 +226,17 @@ internal object VirtualDisplayPatchPolicy {
 }
 
 /**
- * ColorOS DisplayManagerService & ActivityTaskManagerService compatibility patch for Theta's
- * background virtual display ("Theta background"). Preserves trusted touch/own-content flags and
- * avoids OEM permission/focus blocks when running background UI tasks.
+ * ColorOS DisplayManagerService compatibility patch for Theta's background virtual display.
+ *
+ * Flags are patched in place on the original [VirtualDisplayConfig] so name, surface, uniqueId,
+ * systemDecorations and every other field survive untouched. Only if the in-place field update
+ * fails do we fall back to rebuilding the config. The permission bypass is scoped strictly to the
+ * createVirtualDisplay call on the current thread and is always cleared afterwards.
  */
 @android.annotation.SuppressLint("NewApi", "WrongConstant")
 internal object VirtualDisplayPatchHook {
     private const val DMS_CLASS = "com.android.server.display.DisplayManagerService"
     private const val DMS_BINDER = "com.android.server.display.DisplayManagerService\$BinderService"
-    private const val ATMS_CLASS = "com.android.server.wm.ActivityTaskManagerService"
 
     private val inThetaCreate = ThreadLocal<Boolean>()
 
@@ -219,6 +248,7 @@ internal object VirtualDisplayPatchHook {
             className = DMS_BINDER,
             methodName = "createVirtualDisplay",
         ) { call ->
+            inThetaCreate.set(false)
             val ctx = HookReflect.findSystemContext()
             if (!ColorOsSuiteConfig.readFromResolver(ctx?.contentResolver).virtualDisplayPatchEnabled) {
                 return@beforeOverloadsOrSingle
@@ -232,11 +262,23 @@ internal object VirtualDisplayPatchHook {
             if (!allowedCaller || !VirtualDisplayPatchPolicy.isThetaVirtualDisplayName(cfg.name)) {
                 return@beforeOverloadsOrSingle
             }
-            val upgraded = upgradeConfig(cfg)
-            if (upgraded != null) {
-                call.args[configIdx] = upgraded
+            val nextFlags = VirtualDisplayPatchPolicy.computeUpgradedFlags(cfg.flags)
+            if (nextFlags == cfg.flags) return@beforeOverloadsOrSingle
+
+            val patchedInPlace = HookReflect.setIntField(cfg, "mFlags", nextFlags) ||
+                HookReflect.setIntField(cfg, "flags", nextFlags)
+            if (patchedInPlace) {
                 inThetaCreate.set(true)
-                env.logDiagnostic("VirtualDisplay upgraded flags for '${cfg.name}' (uid=$uid)")
+                env.logDiagnostic("VirtualDisplay flags patched in place for '${cfg.name}' (uid=$uid)")
+                return@beforeOverloadsOrSingle
+            }
+            val rebuilt = rebuildConfig(cfg, nextFlags)
+            if (rebuilt != null) {
+                call.args[configIdx] = rebuilt
+                inThetaCreate.set(true)
+                env.logDiagnostic("VirtualDisplay config rebuilt for '${cfg.name}' (uid=$uid)")
+            } else {
+                env.logDiagnostic("VirtualDisplay flag patch skipped for '${cfg.name}': unsupported config layout")
             }
         }
 
@@ -259,128 +301,15 @@ internal object VirtualDisplayPatchHook {
             }
         }
 
-        count += HookReflect.beforeOverloadsOrSingle(
-            env = env,
-            className = ATMS_CLASS,
-            methodName = "moveRootTaskToDisplay",
-            fallbackParams = listOf("int", "int"),
-        ) { call ->
-            val ctx = HookReflect.findSystemContext()
-            if (!ColorOsSuiteConfig.readFromResolver(ctx?.contentResolver).virtualDisplayPatchEnabled) {
-                return@beforeOverloadsOrSingle
-            }
-            val uid = Binder.getCallingUid()
-            if (uid == 0 || uid == 2000) {
-                val targetDisplayId = (call.args.getOrNull(1) as? Int) ?: return@beforeOverloadsOrSingle
-                if (targetDisplayId > 0) {
-                    env.logDiagnostic("VirtualDisplay ATMS moveRootTaskToDisplay(display=$targetDisplayId, uid=$uid)")
-                }
-            }
-        }
-
         env.logDiagnostic("VirtualDisplayPatchHook installed=$count")
         return count
     }
 
     @android.annotation.SuppressLint("WrongConstant")
-    private fun upgradeConfig(original: VirtualDisplayConfig): VirtualDisplayConfig? = runCatching {
-        val nextFlags = VirtualDisplayPatchPolicy.computeUpgradedFlags(original.flags)
-        if (nextFlags == original.flags) return null
+    private fun rebuildConfig(original: VirtualDisplayConfig, nextFlags: Int): VirtualDisplayConfig? = runCatching {
         val builder = VirtualDisplayConfig.Builder(original.name, original.width, original.height, original.densityDpi)
             .setFlags(nextFlags)
         original.surface?.let { builder.setSurface(it) }
         builder.build()
     }.getOrNull()
-}
-
-/**
- * Pure helper maintaining Theta's AccessibilityService entry inside Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES.
- */
-internal object AccessibilityGuardPolicy {
-    fun containsThetaService(rawServices: String?): Boolean {
-        if (rawServices.isNullOrBlank()) return false
-        return rawServices.split(':').any { entry ->
-            val trimmed = entry.trim()
-            trimmed == ColorOsSuiteConfig.THETA_A11Y_COMPONENT ||
-                trimmed == "${ColorOsSuiteConfig.THETA_PACKAGE}/.screen.ThetaAccessibilityService"
-        }
-    }
-
-    fun ensureThetaServicePresent(rawServices: String?): String {
-        if (containsThetaService(rawServices)) return rawServices.orEmpty()
-        val existing = rawServices.orEmpty().split(':').map { it.trim() }.filter { it.isNotEmpty() }
-        return (existing + ColorOsSuiteConfig.THETA_A11Y_COMPONENT).joinToString(":")
-    }
-}
-
-/**
- * System-level AccessibilityService guard inside system_server:
- * watches Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES and restores ThetaAccessibilityService
- * if ColorOS background memory cleaner strips it unexpectedly.
- */
-internal object AccessibilityGuardHook {
-    private const val SYSTEM_SERVER = "com.android.server.SystemServer"
-    private val observerStarted = AtomicBoolean(false)
-
-    fun install(env: HookEnvironment): Int {
-        val installed = HookReflect.afterOverloadsOrSingle(
-            env = env,
-            className = SYSTEM_SERVER,
-            methodName = "startOtherServices",
-        ) {
-            startObserverOnce(env)
-        }
-        // If SystemServer already booted when attached, try registering immediately as well.
-        if (HookReflect.findSystemContext() != null) {
-            startObserverOnce(env)
-        }
-        env.logDiagnostic("AccessibilityGuardHook installed=$installed")
-        return installed
-    }
-
-    private fun startObserverOnce(env: HookEnvironment) {
-        if (!observerStarted.compareAndSet(false, true)) return
-        runCatching {
-            val ctx = HookReflect.findSystemContext() ?: run {
-                observerStarted.set(false)
-                return
-            }
-            val looper = Looper.getMainLooper() ?: return
-            val handler = Handler(looper)
-            val observer = object : ContentObserver(handler) {
-                override fun onChange(selfChange: Boolean) {
-                    enforceIfNeeded(ctx, env)
-                }
-            }
-            val uri = Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            ctx.contentResolver.registerContentObserver(uri, false, observer)
-            handler.postDelayed({ enforceIfNeeded(ctx, env) }, 12_000L)
-            env.logDiagnostic("AccessibilityGuard observer registered in system_server")
-        }.onFailure {
-            observerStarted.set(false)
-            env.logDiagnostic("AccessibilityGuard observer failed: ${it.javaClass.simpleName}")
-        }
-    }
-
-    private fun enforceIfNeeded(ctx: Context, env: HookEnvironment) {
-        runCatching {
-            val resolver = ctx.contentResolver
-            val settings = ColorOsSuiteConfig.readFromResolver(resolver)
-            if (!settings.a11yGuardEnabled) return
-            if (ColorOsSuiteConfig.parseFlag(ColorOsSuiteConfig.readSetting(resolver, ColorOsSuiteConfig.KEY_A11Y_USER_DISABLED), false)) {
-                return
-            }
-            val current = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            if (AccessibilityGuardPolicy.containsThetaService(current)) return
-            val restored = AccessibilityGuardPolicy.ensureThetaServicePresent(current)
-            val token = Binder.clearCallingIdentity()
-            try {
-                Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, restored)
-                Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-                env.logDiagnostic("AccessibilityGuard restored ThetaAccessibilityService after OEM cleanup")
-            } finally {
-                Binder.restoreCallingIdentity(token)
-            }
-        }
-    }
 }
