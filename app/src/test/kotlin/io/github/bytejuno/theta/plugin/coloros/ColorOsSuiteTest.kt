@@ -3,6 +3,7 @@ package io.github.bytejuno.theta.plugin.coloros
 import io.github.bytejuno.theta.plugin.coloros.hook.BreenoActivityPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.ColorDirectPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.PowerKeyHaptic
+import io.github.bytejuno.theta.plugin.coloros.hook.SystemUiAssistantHookPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.VirtualDisplayPatchPolicy
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryBridgeClient
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryGetTool
@@ -143,6 +144,20 @@ class ColorOsSuiteTest {
         val upgraded = VirtualDisplayPatchPolicy.computeUpgradedFlags(0)
         assertTrue(upgraded and (1 shl 10) != 0) // TRUSTED
         assertTrue(upgraded and (1 shl 3) != 0)  // OWN_CONTENT_ONLY
+    }
+
+    @Test
+    fun systemUiAssistPolicyMatchesColorOs17MangledEntryPoints() {
+        val am = SystemUiAssistantHookPolicy.ASSIST_MANAGER
+        assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssist"))
+        assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssist\$1"))
+        assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssistInternal"))
+        assertFalse(SystemUiAssistantHookPolicy.matches(am, "hideAssist"))
+        assertFalse(SystemUiAssistantHookPolicy.matches(am, "startAssistLater"))
+        val nav = SystemUiAssistantHookPolicy.NAV_BAR_HELPER
+        assertTrue(SystemUiAssistantHookPolicy.matches(nav, "startAssistant"))
+        assertFalse(SystemUiAssistantHookPolicy.matches(nav, "onDraw"))
+        assertFalse(SystemUiAssistantHookPolicy.matches("com.android.systemui.shutdown.AssistManagerEx", "startAssist"))
     }
 
     @Test
