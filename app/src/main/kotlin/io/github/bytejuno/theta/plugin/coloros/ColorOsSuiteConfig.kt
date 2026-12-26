@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object ColorOsSuiteConfig {
     const val PLUGIN_ID = "io.github.bytejuno.theta.plugin.coloros"
-    const val PLUGIN_VERSION = "1.1.2"
+    const val PLUGIN_VERSION = "1.1.3"
 
     const val THETA_PACKAGE = "io.github.bytejuno.thetacore"
     const val THETA_MAIN_ACTIVITY = "io.github.bytejuno.thetacore.MainActivity"

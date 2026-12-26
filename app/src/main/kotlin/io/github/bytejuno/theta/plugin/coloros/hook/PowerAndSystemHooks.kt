@@ -210,34 +210,140 @@ internal object PowerKeyWakeupHook {
 }
 
 /**
- * Issues ColorOS' native long-press haptic through PhoneWindowManager's wrapper, falling back to
- * PhoneWindowManager.performHapticFeedback(int, String). Both honor the system haptic setting.
+ * Issues ColorOS' native long-press haptic.
+ *
+ * On ColorOS 17, [PhoneWindowManager] keeps its haptic bridge in the private `mWrapper` field
+ * (exposed through `getWrapper()`), and `PhoneWindowManagerWrapper.performHapticFeedback(int, String)`
+ * always returns Boolean false even though it already dispatched
+ * `PhoneWindowManager.performHapticFeedback(int, String)` -> `Vibrator.performHapticFeedback(...)`.
+ * Success therefore must be judged by "the call completed without throwing", never by the returned
+ * boolean.
+ *
+ * Resolution order (first route that dispatches wins, so the vibrator is never triggered twice):
+ *  1. `pwm.mWrapper` field / `getWrapper()` -> `performHapticFeedback(int, String)`
+ *  2. `pwm.performHapticFeedback(int, String)` (and the 3-arg overload) via declared-method lookup
+ *  3. `pwm.mVibrator.vibrate(VibrationEffect)` as a last resort
  */
 internal object PowerKeyHaptic {
     const val EFFECT_LONG_PRESS = 0
     const val REASON = "Theta - Power Assist"
 
-    fun invoke(pwm: Any?): Boolean {
-        if (pwm == null) return false
-        val wrapper = runCatching {
-            pwm.javaClass.methods.firstOrNull { it.name == "getWrapper" && it.parameterCount == 0 }?.invoke(pwm)
-        }.getOrNull()
-        return invokeOn(wrapper) || invokeOn(pwm)
+    /**
+     * Returns a compact diagnostic token. Starts with `ok` when a route dispatched the haptic;
+     * otherwise `fail[...]` lists what each route rejected.
+     */
+    fun invoke(pwm: Any?): String {
+        if (pwm == null) return "fail[pwm=null]"
+        val notes = ArrayList<String>(3)
+
+        val wrapper = resolveWrapper(pwm, notes)
+        if (wrapper != null) {
+            val result = callPerformHaptic(wrapper, 2)
+            if (result.startsWith("ok")) return "wrapper(${wrapper.javaClass.simpleName}):$result"
+            notes.add("wrapper=$result")
+        }
+
+        val direct = callPerformHaptic(pwm, 2)
+        if (direct.startsWith("ok")) return "pwm:$direct"
+        notes.add("pwm=$direct")
+
+        val vibrator = HookReflect.findFieldValue(pwm, "mVibrator")
+        val fallback = vibrateDirect(vibrator)
+        if (fallback.startsWith("ok")) return "vibrator:$fallback"
+        notes.add("vibrator=$fallback")
+
+        return "fail[" + notes.joinToString(",") + "]"
     }
 
-    private fun invokeOn(target: Any?): Boolean {
-        if (target == null) return false
-        return runCatching {
-            val method = target.javaClass.methods.firstOrNull { method ->
-                method.name == "performHapticFeedback" &&
-                    method.parameterTypes.size == 2 &&
-                    method.parameterTypes[0] == Integer.TYPE &&
-                    method.parameterTypes[1] == String::class.java
-            } ?: return@runCatching false
+    private fun resolveWrapper(pwm: Any, notes: MutableList<String>): Any? {
+        HookReflect.findFieldValue(pwm, "mWrapper")?.let { return it }
+        val getter = findDeclaredMethod(pwm.javaClass, "getWrapper")
+        if (getter == null) {
+            notes.add("mWrapper=missing")
+            return null
+        }
+        return try {
+            getter.isAccessible = true
+            getter.invoke(pwm)
+        } catch (t: Throwable) {
+            notes.add("getWrapper=${describe(t)}")
+            null
+        }
+    }
+
+    private fun callPerformHaptic(target: Any, paramCount: Int): String {
+        val method = if (paramCount == 3) {
+            findDeclaredMethod(
+                target.javaClass,
+                "performHapticFeedback",
+                Integer.TYPE,
+                String::class.java,
+                Integer.TYPE,
+            )
+        } else {
+            findDeclaredMethod(
+                target.javaClass,
+                "performHapticFeedback",
+                Integer.TYPE,
+                String::class.java,
+            )
+        }
+        if (method == null) {
+            return if (paramCount == 2) callPerformHaptic(target, 3) else "noMethod(3)"
+        }
+        return try {
             method.isAccessible = true
-            val result = method.invoke(target, EFFECT_LONG_PRESS, REASON)
-            result !is Boolean || result
-        }.getOrDefault(false)
+            val result = if (paramCount == 3) {
+                method.invoke(target, EFFECT_LONG_PRESS, REASON, 0)
+            } else {
+                method.invoke(target, EFFECT_LONG_PRESS, REASON)
+            }
+            // `false` is the normal ColorOS wrapper return value even when the haptic fired.
+            "ok(ret=$result)"
+        } catch (t: Throwable) {
+            "exc:${describe(t)}"
+        }
+    }
+
+    private fun vibrateDirect(vibrator: Any?): String {
+        if (vibrator == null) return "null"
+        val effect = runCatching {
+            android.os.VibrationEffect.createOneShot(
+                30L,
+                android.os.VibrationEffect.DEFAULT_AMPLITUDE,
+            )
+        }.getOrNull() ?: return "noEffect"
+        val method = findDeclaredMethod(
+            vibrator.javaClass,
+            "vibrate",
+            android.os.VibrationEffect::class.java,
+        ) ?: return "noMethod"
+        return try {
+            method.isAccessible = true
+            method.invoke(vibrator, effect)
+            "ok"
+        } catch (t: Throwable) {
+            "exc:${describe(t)}"
+        }
+    }
+
+    private fun findDeclaredMethod(
+        start: Class<*>,
+        name: String,
+        vararg params: Class<*>,
+    ): java.lang.reflect.Method? {
+        var current: Class<*>? = start
+        while (current != null) {
+            val found = runCatching { current!!.getDeclaredMethod(name, *params) }.getOrNull()
+            if (found != null) return found
+            current = current.superclass
+        }
+        return null
+    }
+
+    private fun describe(t: Throwable): String {
+        val cause = (t as? java.lang.reflect.InvocationTargetException)?.targetException ?: t
+        return cause.javaClass.simpleName
     }
 }
 
