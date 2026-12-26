@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Bundle
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteConfig
 import io.github.bytejuno.theta.plugin.coloros.TriggerDebouncer
-import io.github.bytejuno.theta.plugin.coloros.WakeupMode
 import io.github.bytejuno.thetacore.sdk.HookEnvironment
 import java.util.Locale
 
@@ -86,22 +85,21 @@ internal object BreenoWakeupHook {
         if (activity.packageName != ColorOsSuiteConfig.TARGET_BREENO) return
         val cls = activity.javaClass.name
         if (!BreenoActivityPolicy.shouldIntercept(cls, intent?.action)) return
-        val mode = ColorOsSuiteConfig.readFromResolver(activity.contentResolver).breenoMode
-        if (mode == WakeupMode.OFF) return
+        val cfg = ColorOsSuiteConfig.readFromResolver(activity.contentResolver)
+        if (!cfg.breenoEnabled) return
         if (!debouncer.tryAcquire()) {
             runCatching { activity.finish() }
             return
         }
         val query = BreenoActivityPolicy.extractQuery(intent)
-        val launched = ColorOsSuiteConfig.launchTheta(
+        val launched = ColorOsSuiteConfig.launchWakeup(
             env = env,
             context = activity,
-            mode = mode,
             initialText = query,
             autoSend = !query.isNullOrBlank(),
         )
         if (launched) {
-            env.logDiagnostic("Breeno[$stage] intercepted ${cls.substringAfterLast('.')} -> Theta (${mode.wireValue})")
+            env.logDiagnostic("Breeno[$stage] intercepted ${cls.substringAfterLast('.')} -> Theta")
             runCatching { activity.finish() }
         }
     }
@@ -167,16 +165,15 @@ internal object ColorDirectHook {
         if (activity.packageName != ColorOsSuiteConfig.TARGET_COLOR_DIRECT) return
         val cls = activity.javaClass.name
         if (!ColorDirectPolicy.isScreenCollectTrigger(cls, intent)) return
-        val mode = ColorOsSuiteConfig.readFromResolver(activity.contentResolver).directMode
-        if (mode == WakeupMode.OFF) return
+        if (!ColorOsSuiteConfig.readFromResolver(activity.contentResolver).directEnabled) return
         if (!debouncer.tryAcquire()) {
             runCatching { activity.finish() }
             return
         }
         val text = ColorDirectPolicy.extractDirectText(intent)
-        val launched = ColorOsSuiteConfig.launchTheta(env, activity, mode, initialText = text, autoSend = false)
+        val launched = ColorOsSuiteConfig.launchWakeup(env, activity, initialText = text, autoSend = false)
         if (launched) {
-            env.logDiagnostic("ColorDirect[$stage] intercepted ${cls.substringAfterLast('.')} -> Theta (${mode.wireValue})")
+            env.logDiagnostic("ColorDirect[$stage] intercepted ${cls.substringAfterLast('.')} -> Theta")
             runCatching { activity.finish() }
         }
     }
@@ -203,7 +200,7 @@ internal object SystemUiNavAssistHook {
                 ?: (env.appContext as? Context)
                 ?: return@beforeOverloadsOrSingle
             val cfg = ColorOsSuiteConfig.readFromResolver(ctx.contentResolver)
-            if (cfg.sysuiNavMode == WakeupMode.OFF) return@beforeOverloadsOrSingle
+            if (!cfg.sysuiNavEnabled) return@beforeOverloadsOrSingle
             if (!debouncer.tryAcquire()) {
                 call.returnEarly(null)
                 return@beforeOverloadsOrSingle
@@ -213,9 +210,9 @@ internal object SystemUiNavAssistHook {
             if (cfg.sysuiHaptic) {
                 triggerOplusNavVibration(ctx, env.classLoader)
             }
-            val launched = ColorOsSuiteConfig.launchTheta(env, ctx, cfg.sysuiNavMode, initialText = initialText)
+            val launched = ColorOsSuiteConfig.launchWakeup(env, ctx, initialText = initialText)
             if (launched) {
-                env.logDiagnostic("SystemUI[startAssist] launched Theta mode=${cfg.sysuiNavMode.wireValue}")
+                env.logDiagnostic("SystemUI[startAssist] launched Theta")
                 call.returnEarly(null)
             }
         }

@@ -28,7 +28,7 @@ private class ColorOsSettingsPage(
 ) : SettingsPage {
     override val id: String = "coloros_suite_settings"
     override val title: String = "ColorOS 深度集成套件"
-    override val summary: String = "电源键、小布、识屏直达、系统守护、虚拟屏与闪记记忆库"
+    override val summary: String = "电源键、小布、识屏直达、虚拟屏补丁与闪记记忆库（唤醒目标与无障碍保活沿用 Theta 内置设置）"
     override val showInHostSettings: Boolean = true
 
     @Composable

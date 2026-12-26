@@ -11,11 +11,14 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Shared constants, Settings.Secure keys, and pure policy models for the ColorOS Deep Integration Suite.
- * Every hooked process reads live settings via [Settings.Secure] without requiring a reboot for mode changes.
+ *
+ * Every hooked process reads live settings via [Settings.Secure] without requiring a reboot for switch changes.
+ * Wake destination ("quick ask" vs "full chat") and auto-voice are owned by Theta's built-in
+ * 「设置 → 语音与朗读 → 助手唤醒」 page, so this plugin only stores per-trigger on/off switches.
  */
 object ColorOsSuiteConfig {
     const val PLUGIN_ID = "io.github.bytejuno.theta.plugin.coloros"
-    const val PLUGIN_VERSION = "1.0.0"
+    const val PLUGIN_VERSION = "1.1.0"
 
     const val THETA_PACKAGE = "io.github.bytejuno.thetacore"
     const val THETA_MAIN_ACTIVITY = "io.github.bytejuno.thetacore.MainActivity"
@@ -36,19 +39,19 @@ object ColorOsSuiteConfig {
         TARGET_AI_MEMORY,
     )
 
-    // Settings.Secure keys shared between Theta host settings UI (written via Root) and hooked processes.
+    // Keys kept from 1.0 so existing installs upgrade in place. Values are now "1"/"0" switches;
+    // legacy 1.0 values ("assist"/"main"/"off") are still parsed for backward compatibility.
     const val KEY_POWER_MODE = "theta_coloros_power_mode"
     const val KEY_BREENO_MODE = "theta_coloros_breeno_mode"
     const val KEY_DIRECT_MODE = "theta_coloros_direct_mode"
     const val KEY_SYSUI_NAV_MODE = "theta_coloros_sysui_nav_mode"
     const val KEY_SYSUI_HAPTIC = "theta_coloros_sysui_haptic"
-    const val KEY_A11Y_GUARD = "theta_coloros_a11y_guard"
-    const val KEY_A11Y_USER_DISABLED = "theta_coloros_a11y_user_disabled"
     const val KEY_VDISPLAY_PATCH = "theta_coloros_vdisplay_patch"
     const val KEY_AIMEMORY_ENABLED = "theta_coloros_aimemory_enabled"
 
-    // Legacy key from retired io.github.bytejuno.theta.plugin.coloroswakeup for seamless fallback/migration.
-    const val LEGACY_POWER_MODE = "theta_power_v2_mode"
+    // Read-only key owned by the dedicated Theta Power plugin. When it holds an active mode this
+    // suite stands down for the power key so the two plugins never wake Theta twice.
+    const val KEY_THETA_POWER_PLUGIN = "theta_power_v2_mode"
 
     // ContentProvider bridge constants for ColorOS AI Memory (闪记 / 小布记忆).
     const val AI_MEMORY_PROVIDER_AUTHORITY = "com.oplus.aimemory.provider.DataShareProvider"
@@ -58,44 +61,50 @@ object ColorOsSuiteConfig {
     const val AI_MEMORY_ARG_OP = "op"
     const val AI_MEMORY_ARG_PAYLOAD = "payload"
 
-    fun parseWakeupMode(raw: String?, default: WakeupMode): WakeupMode {
+    /**
+     * Parses a boolean switch, accepting both 1.0 wake modes ("assist"/"main"/"off") and 0/1 flags.
+     */
+    fun parseEnabled(raw: String?, default: Boolean): Boolean {
         val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return default
         return when (normalized) {
-            "assist", "quick", "voice", "1", "true" -> WakeupMode.ASSIST
-            "main", "app", "chat" -> WakeupMode.MAIN
-            "off", "disabled", "none", "0", "false" -> WakeupMode.OFF
+            "1", "true", "on", "yes", "assist", "quick", "voice", "app", "chat", "main" -> true
+            "0", "false", "off", "no", "none", "disabled" -> false
             else -> default
         }
     }
 
-    fun parseFlag(raw: String?, default: Boolean): Boolean {
-        val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return default
-        return when (normalized) {
-            "1", "true", "on", "yes" -> true
-            "0", "false", "off", "no" -> false
-            else -> default
-        }
+    fun parseFlag(raw: String?, default: Boolean): Boolean = parseEnabled(raw, default)
+
+    /**
+     * True when Theta Power (dedicated power-key plugin) has an active mode stored.
+     * Its value is an integer mode (1..4, optionally +8 for vibration); 0/absent means off.
+     */
+    fun isThetaPowerPluginActive(getSetting: (String) -> String?): Boolean {
+        val raw = getSetting(KEY_THETA_POWER_PLUGIN)?.trim() ?: return false
+        if (raw.isEmpty()) return false
+        val parsed = raw.toIntOrNull()
+        return if (parsed != null) parsed != 0 else parseEnabled(raw, default = false)
     }
 
-    fun readSnapshot(getSetting: (String) -> String?): ColorOsSuiteSettings {
-        val rawPower = getSetting(KEY_POWER_MODE)?.takeIf { it.isNotBlank() }
-            ?: getSetting(LEGACY_POWER_MODE)?.takeIf { it.isNotBlank() }
-        return ColorOsSuiteSettings(
-            powerMode = parseWakeupMode(rawPower, WakeupMode.ASSIST),
-            breenoMode = parseWakeupMode(getSetting(KEY_BREENO_MODE), WakeupMode.ASSIST),
-            directMode = parseWakeupMode(getSetting(KEY_DIRECT_MODE), WakeupMode.ASSIST),
-            sysuiNavMode = parseWakeupMode(getSetting(KEY_SYSUI_NAV_MODE), WakeupMode.OFF),
-            sysuiHaptic = parseFlag(getSetting(KEY_SYSUI_HAPTIC), true),
-            a11yGuardEnabled = parseFlag(getSetting(KEY_A11Y_GUARD), true),
-            virtualDisplayPatchEnabled = parseFlag(getSetting(KEY_VDISPLAY_PATCH), true),
-            aiMemoryEnabled = parseFlag(getSetting(KEY_AIMEMORY_ENABLED), true),
-        )
+    fun isThetaPowerPluginActive(resolver: ContentResolver?): Boolean {
+        if (resolver == null) return false
+        return isThetaPowerPluginActive { key -> readSetting(resolver, key) }
     }
+
+    fun readSnapshot(getSetting: (String) -> String?): ColorOsSuiteSettings = ColorOsSuiteSettings(
+        powerEnabled = parseEnabled(getSetting(KEY_POWER_MODE), true),
+        breenoEnabled = parseEnabled(getSetting(KEY_BREENO_MODE), true),
+        directEnabled = parseEnabled(getSetting(KEY_DIRECT_MODE), true),
+        sysuiNavEnabled = parseEnabled(getSetting(KEY_SYSUI_NAV_MODE), false),
+        sysuiHaptic = parseEnabled(getSetting(KEY_SYSUI_HAPTIC), true),
+        virtualDisplayPatchEnabled = parseEnabled(getSetting(KEY_VDISPLAY_PATCH), true),
+        aiMemoryEnabled = parseEnabled(getSetting(KEY_AIMEMORY_ENABLED), true),
+    )
 
     fun readFromResolver(resolver: ContentResolver?): ColorOsSuiteSettings {
         if (resolver == null) return ColorOsSuiteSettings()
         return readSnapshot { key ->
-            runCatching { Settings.Secure.getString(resolver, key) }.getOrNull()
+            readSetting(resolver, key)
         }
     }
 
@@ -116,22 +125,19 @@ object ColorOsSuiteConfig {
         return "settings --user 0 get secure $key"
     }
 
-    fun launchTheta(
+    /**
+     * Wakes Theta through the host's ACTION_ASSIST contract. Theta itself applies the built-in
+     * 「助手唤醒」 destination and auto-voice preferences, so the plugin never picks MainActivity
+     * or QuickAsk directly.
+     */
+    fun launchWakeup(
         env: HookEnvironment,
         context: Context,
-        mode: WakeupMode,
         initialText: String? = null,
         autoSend: Boolean = false,
-    ): Boolean = when (mode) {
-        WakeupMode.OFF -> false
-        WakeupMode.ASSIST -> {
-            if (env.launchThetaWakeup(context, initialText, autoSend)) {
-                true
-            } else {
-                startExplicitActivity(context, THETA_ASSIST_ACTIVITY, Intent.ACTION_ASSIST, initialText, autoSend)
-            }
-        }
-        WakeupMode.MAIN -> startExplicitActivity(context, THETA_MAIN_ACTIVITY, Intent.ACTION_MAIN, initialText, autoSend)
+    ): Boolean {
+        if (env.launchThetaWakeup(context, initialText, autoSend)) return true
+        return startExplicitActivity(context, THETA_ASSIST_ACTIVITY, Intent.ACTION_ASSIST, initialText, autoSend)
     }
 
     private fun startExplicitActivity(
@@ -157,19 +163,12 @@ object ColorOsSuiteConfig {
     }.getOrDefault(false)
 }
 
-enum class WakeupMode(val wireValue: String) {
-    ASSIST("assist"),
-    MAIN("main"),
-    OFF("off"),
-}
-
 data class ColorOsSuiteSettings(
-    val powerMode: WakeupMode = WakeupMode.ASSIST,
-    val breenoMode: WakeupMode = WakeupMode.ASSIST,
-    val directMode: WakeupMode = WakeupMode.ASSIST,
-    val sysuiNavMode: WakeupMode = WakeupMode.OFF,
+    val powerEnabled: Boolean = true,
+    val breenoEnabled: Boolean = true,
+    val directEnabled: Boolean = true,
+    val sysuiNavEnabled: Boolean = false,
     val sysuiHaptic: Boolean = true,
-    val a11yGuardEnabled: Boolean = true,
     val virtualDisplayPatchEnabled: Boolean = true,
     val aiMemoryEnabled: Boolean = true,
 )

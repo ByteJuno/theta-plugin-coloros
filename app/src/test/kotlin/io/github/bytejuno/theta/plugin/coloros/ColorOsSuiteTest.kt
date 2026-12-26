@@ -1,6 +1,5 @@
 package io.github.bytejuno.theta.plugin.coloros
 
-import io.github.bytejuno.theta.plugin.coloros.hook.AccessibilityGuardPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.BreenoActivityPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.ColorDirectPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.VirtualDisplayPatchPolicy
@@ -25,26 +24,62 @@ class ColorOsSuiteTest {
     private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
 
     @Test
-    fun configParsesModesFlagsLegacyFallbackAndShellQuoting() {
-        val migrated = ColorOsSuiteConfig.readSnapshot { key ->
+    fun configParsesLegacySwitchValuesAndThetaPowerStandDown() {
+        val loaded = ColorOsSuiteConfig.readSnapshot { key ->
             when (key) {
-                ColorOsSuiteConfig.LEGACY_POWER_MODE -> "main"
-                ColorOsSuiteConfig.KEY_BREENO_MODE -> "off"
+                ColorOsSuiteConfig.KEY_POWER_MODE -> "main"   // legacy 1.0 wake target => enabled
+                ColorOsSuiteConfig.KEY_BREENO_MODE -> "off"   // legacy off => disabled
                 ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE -> "assist"
-                ColorOsSuiteConfig.KEY_A11Y_GUARD -> "0"
+                "theta_coloros_a11y_guard" -> "0"            // retired key must be ignored
                 else -> null
             }
         }
-        assertEquals(WakeupMode.MAIN, migrated.powerMode)
-        assertEquals(WakeupMode.OFF, migrated.breenoMode)
-        assertEquals(WakeupMode.ASSIST, migrated.directMode)
-        assertEquals(WakeupMode.ASSIST, migrated.sysuiNavMode)
-        assertFalse(migrated.a11yGuardEnabled)
-        assertTrue(migrated.virtualDisplayPatchEnabled)
-        assertTrue(migrated.aiMemoryEnabled)
+        assertTrue(loaded.powerEnabled)
+        assertFalse(loaded.breenoEnabled)
+        assertTrue(loaded.directEnabled)
+        assertTrue(loaded.sysuiNavEnabled)
+        assertTrue(loaded.virtualDisplayPatchEnabled)
+        assertTrue(loaded.aiMemoryEnabled)
 
-        assertEquals("settings --user 0 put secure theta_coloros_power_mode 'assist'",
-            ColorOsSuiteConfig.buildSecurePutCommand(ColorOsSuiteConfig.KEY_POWER_MODE, "assist"))
+        // Stored switch values round-trip.
+        val stored = ColorOsSuiteConfig.readSnapshot { key ->
+            when (key) {
+                ColorOsSuiteConfig.KEY_POWER_MODE -> "0"
+                ColorOsSuiteConfig.KEY_BREENO_MODE -> "1"
+                ColorOsSuiteConfig.KEY_DIRECT_MODE -> "0"
+                ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE -> "1"
+                ColorOsSuiteConfig.KEY_SYSUI_HAPTIC -> "0"
+                ColorOsSuiteConfig.KEY_VDISPLAY_PATCH -> "0"
+                ColorOsSuiteConfig.KEY_AIMEMORY_ENABLED -> "0"
+                else -> null
+            }
+        }
+        assertFalse(stored.powerEnabled)
+        assertTrue(stored.breenoEnabled)
+        assertFalse(stored.directEnabled)
+        assertTrue(stored.sysuiNavEnabled)
+        assertFalse(stored.sysuiHaptic)
+        assertFalse(stored.virtualDisplayPatchEnabled)
+        assertFalse(stored.aiMemoryEnabled)
+
+        // Theta Power's own key never feeds this suite's power switch, but triggers stand-down.
+        val powerOnly = ColorOsSuiteConfig.readSnapshot { key ->
+            if (key == ColorOsSuiteConfig.KEY_THETA_POWER_PLUGIN) "3" else null
+        }
+        assertTrue(powerOnly.powerEnabled)
+        assertTrue(ColorOsSuiteConfig.isThetaPowerPluginActive { key ->
+            if (key == ColorOsSuiteConfig.KEY_THETA_POWER_PLUGIN) "3" else null
+        })
+        assertFalse(ColorOsSuiteConfig.isThetaPowerPluginActive { key ->
+            if (key == ColorOsSuiteConfig.KEY_THETA_POWER_PLUGIN) "0" else null
+        })
+        assertFalse(ColorOsSuiteConfig.isThetaPowerPluginActive { key ->
+            if (key == ColorOsSuiteConfig.KEY_THETA_POWER_PLUGIN) "off" else null
+        })
+        assertFalse(ColorOsSuiteConfig.isThetaPowerPluginActive { null })
+
+        assertEquals("settings --user 0 put secure theta_coloros_power_mode '1'",
+            ColorOsSuiteConfig.buildSecurePutCommand(ColorOsSuiteConfig.KEY_POWER_MODE, "1"))
         assertThrows(IllegalArgumentException::class.java) {
             ColorOsSuiteConfig.buildSecurePutCommand("bad;rm -rf /", "1")
         }
@@ -59,15 +94,7 @@ class ColorOsSuiteTest {
     }
 
     @Test
-    fun accessibilityAndVirtualDisplayPoliciesStayScopedToTheta() {
-        assertFalse(AccessibilityGuardPolicy.containsThetaService(null))
-        assertFalse(AccessibilityGuardPolicy.containsThetaService("com.other/.Service"))
-        val restored = AccessibilityGuardPolicy.ensureThetaServicePresent("com.other/.Service")
-        assertTrue(AccessibilityGuardPolicy.containsThetaService(restored))
-        assertTrue(restored.startsWith("com.other/.Service:"))
-        // Idempotent when already present.
-        assertEquals(restored, AccessibilityGuardPolicy.ensureThetaServicePresent(restored))
-
+    fun virtualDisplayPolicyStaysScopedToTheta() {
         assertTrue(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("Theta background"))
         assertFalse(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("ScreenRecorder"))
         assertTrue(VirtualDisplayPatchPolicy.isAuthorizedCallerPackage(ColorOsSuiteConfig.THETA_PACKAGE))
