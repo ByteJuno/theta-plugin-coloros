@@ -70,6 +70,30 @@ internal object HookReflect {
         atClass.getMethod("getSystemContext").invoke(current) as? Context
     }.getOrNull()
 
+    /**
+     * ColorOS 17's PhoneWindowManagerExtImpl stores the real PhoneWindowManager in `mBase`
+     * (declared type PhoneWindowManager) and/or `mObject` (Object); it has no `mPhoneWindowManager`.
+     * Resolve the manager from whichever holder was hooked, with legacy field names as fallback.
+     */
+    fun findPhoneWindowManager(host: Any?): Any? {
+        if (host == null) return null
+        if (host.javaClass.name == PHONE_WINDOW_MANAGER_CLASS) return host
+        for (name in arrayOf("mPhoneWindowManager", "mBase", "mObject")) {
+            val value = findFieldValue(host, name) ?: continue
+            if (value.javaClass.name == PHONE_WINDOW_MANAGER_CLASS) return value
+        }
+        return null
+    }
+
+    /** Prefer the hooked policy holder's own context; fall back to system context. */
+    fun findContext(host: Any?, pwm: Any?): Context? {
+        (findFieldValue(host, "mContext") as? Context)?.let { return it }
+        (findFieldValue(pwm, "mContext") as? Context)?.let { return it }
+        return findSystemContext()
+    }
+
+    private const val PHONE_WINDOW_MANAGER_CLASS = "com.android.server.policy.PhoneWindowManager"
+
     fun beforeOverloadsOrSingle(
         env: HookEnvironment,
         className: String,
@@ -107,13 +131,13 @@ internal object HookReflect {
  * Only the Breeno assist message (`what == 0x3f3`) is ever intercepted; all other handler messages
  * pass through untouched. Wake destination/auto-voice are decided by Theta's built-in
  * 「助手唤醒」 settings — this hook only decides whether the power key wakes Theta at all.
- * If the dedicated Theta Power plugin has an active mode, this hook automatically stands down so
- * the power key is never handled twice.
+ * Haptic feedback is issued through the real PhoneWindowManager (`mBase`) so it follows the
+ * system haptic-feedback switch. If the dedicated Theta Power plugin has an active mode, this hook
+ * automatically stands down so the power key is never handled twice.
  */
 internal object PowerKeyWakeupHook {
     private const val PWM_EXT = "com.android.server.policy.PhoneWindowManagerExtImpl"
-    private const val SPEECH_HANDLER = "com.android.server.policy.PhoneWindowManagerExtImpl\$OplusSpeechHandler"
-    private const val HAPTIC_REASON = "Theta - Power Assist"
+    private const val SPEECH_HANDLER = "$PWM_EXT\$OplusSpeechHandler"
     private const val ASSIST_MSG_WHAT = 0x3f3
 
     private val debouncer = TriggerDebouncer(minIntervalMs = 800L)
@@ -130,11 +154,9 @@ internal object PowerKeyWakeupHook {
             val msg = call.args.firstOrNull() as? Message ?: return@beforeOverloadsOrSingle
             // Never swallow unrelated messages handled by OplusSpeechHandler.
             if (msg.what != ASSIST_MSG_WHAT) return@beforeOverloadsOrSingle
-            val outer = HookReflect.findFieldValue(call.thisObject, "this\$0")
-            val pwm = HookReflect.findFieldValue(outer, "mPhoneWindowManager")
-                ?: HookReflect.findFieldValue(call.thisObject, "mPhoneWindowManager")
-            val ctx = (HookReflect.findFieldValue(pwm, "mContext") as? Context) ?: HookReflect.findSystemContext()
-                ?: return@beforeOverloadsOrSingle
+            val host = HookReflect.findFieldValue(call.thisObject, "this\$0") ?: call.thisObject
+            val pwm = HookReflect.findPhoneWindowManager(host)
+            val ctx = HookReflect.findContext(host, pwm) ?: return@beforeOverloadsOrSingle
             val resolver = ctx.contentResolver
             if (!ColorOsSuiteConfig.readFromResolver(resolver).powerEnabled) return@beforeOverloadsOrSingle
             if (ColorOsSuiteConfig.isThetaPowerPluginActive(resolver)) return@beforeOverloadsOrSingle
@@ -146,9 +168,8 @@ internal object PowerKeyWakeupHook {
             }
             val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
             if (launched) {
-                HookReflect.setBooleanField(outer, "mSpeechLongPressHandled", true)
-                triggerHapticIfAvailable(pwm)
-                env.logDiagnostic("PowerKey[handler msg=0x${msg.what.toString(16)}] launched Theta")
+                val haptic = PowerKeyHaptic.invoke(pwm)
+                env.logDiagnostic("PowerKey[handler msg=0x${msg.what.toString(16)}] launched Theta haptic=$haptic")
                 call.returnEarly(null)
             } else {
                 env.logDiagnostic("PowerKey[handler] launch failed; leaving system handler untouched")
@@ -161,9 +182,9 @@ internal object PowerKeyWakeupHook {
             methodName = "startSpeech",
             fallbackParams = listOf("int", "int", "long"),
         ) { call ->
-            val pwm = HookReflect.findFieldValue(call.thisObject, "mPhoneWindowManager")
-            val ctx = (HookReflect.findFieldValue(pwm, "mContext") as? Context) ?: HookReflect.findSystemContext()
-                ?: return@beforeOverloadsOrSingle
+            val host = call.thisObject
+            val pwm = HookReflect.findPhoneWindowManager(host)
+            val ctx = HookReflect.findContext(host, pwm) ?: return@beforeOverloadsOrSingle
             val resolver = ctx.contentResolver
             if (!ColorOsSuiteConfig.readFromResolver(resolver).powerEnabled) return@beforeOverloadsOrSingle
             if (ColorOsSuiteConfig.isThetaPowerPluginActive(resolver)) return@beforeOverloadsOrSingle
@@ -174,9 +195,9 @@ internal object PowerKeyWakeupHook {
             }
             val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
             if (launched) {
-                HookReflect.setBooleanField(call.thisObject, "mSpeechLongPressHandled", true)
-                triggerHapticIfAvailable(pwm)
-                env.logDiagnostic("PowerKey[startSpeech] launched Theta")
+                HookReflect.setBooleanField(host, "mSpeechLongPressHandled", true)
+                val haptic = PowerKeyHaptic.invoke(pwm)
+                env.logDiagnostic("PowerKey[startSpeech] launched Theta haptic=$haptic")
                 call.returnEarly(null)
             } else {
                 env.logDiagnostic("PowerKey[startSpeech] launch failed; leaving system handler untouched")
@@ -186,16 +207,37 @@ internal object PowerKeyWakeupHook {
         env.logDiagnostic("PowerKeyWakeupHook installed=$count")
         return count
     }
+}
 
-    private fun triggerHapticIfAvailable(pwm: Any?) {
-        if (pwm == null) return
-        runCatching {
-            val wrapper = pwm.javaClass.methods.firstOrNull { it.name == "getWrapper" && it.parameterCount == 0 }?.invoke(pwm)
-            val feedback = wrapper?.javaClass?.methods?.firstOrNull {
-                it.name == "performHapticFeedback" && it.parameterCount == 2
-            }
-            feedback?.invoke(wrapper, 0, HAPTIC_REASON)
-        }
+/**
+ * Issues ColorOS' native long-press haptic through PhoneWindowManager's wrapper, falling back to
+ * PhoneWindowManager.performHapticFeedback(int, String). Both honor the system haptic setting.
+ */
+internal object PowerKeyHaptic {
+    const val EFFECT_LONG_PRESS = 0
+    const val REASON = "Theta - Power Assist"
+
+    fun invoke(pwm: Any?): Boolean {
+        if (pwm == null) return false
+        val wrapper = runCatching {
+            pwm.javaClass.methods.firstOrNull { it.name == "getWrapper" && it.parameterCount == 0 }?.invoke(pwm)
+        }.getOrNull()
+        return invokeOn(wrapper) || invokeOn(pwm)
+    }
+
+    private fun invokeOn(target: Any?): Boolean {
+        if (target == null) return false
+        return runCatching {
+            val method = target.javaClass.methods.firstOrNull { method ->
+                method.name == "performHapticFeedback" &&
+                    method.parameterTypes.size == 2 &&
+                    method.parameterTypes[0] == Integer.TYPE &&
+                    method.parameterTypes[1] == String::class.java
+            } ?: return@runCatching false
+            method.isAccessible = true
+            val result = method.invoke(target, EFFECT_LONG_PRESS, REASON)
+            result !is Boolean || result
+        }.getOrDefault(false)
     }
 }
 
