@@ -11,6 +11,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.lang.reflect.Proxy
+import java.nio.file.Files
 
 class MemoryQueryTest {
     @Test fun contentCommandRoundTripsPunctuationAndUnicode() {
@@ -104,5 +105,92 @@ class MemoryQueryTest {
         assertFalse(Engine.execute(db, Engine.OP_RECENT_MEMORIES, JSONObject()).contains("secret"))
         val client = ColorOsMemoryBridgeClient { false to "secret" }
         assertFalse(client.query(Engine.OP_RECENT_MEMORIES, JSONObject()).exceptionOrNull()!!.message!!.contains("secret"))
+    }
+
+    @Test fun androidContentRuntimeEnvForwardsOnlyWhitelistedNonBlankVariables() {
+        val fakeEnv = mapOf(
+            "ANDROID_ROOT" to "/system",
+            "ANDROID_DATA" to "/data",
+            "BOOTCLASSPATH" to "/system/framework/framework.jar",
+            "DEX2OATBOOTCLASSPATH" to "   ",
+            "API_KEY" to "super-secret",
+            "PATH" to "/custom/bin",
+        )
+        val filtered = ColorOsMemoryBridgeClient.androidContentRuntimeEnv { fakeEnv[it] }
+        assertEquals(
+            mapOf(
+                "ANDROID_ROOT" to "/system",
+                "ANDROID_DATA" to "/data",
+                "BOOTCLASSPATH" to "/system/framework/framework.jar",
+            ),
+            filtered,
+        )
+        assertFalse("API_KEY" in filtered)
+        assertFalse("PATH" in filtered)
+        assertFalse("DEX2OATBOOTCLASSPATH" in filtered)
+    }
+
+    @Test fun isExpectedDatabaseFileAllowsAndroidDataDirSymlinkAndRejectsEscapingFileSymlink() {
+        val root = Files.createTempDirectory("coloros-db-path-test").toFile()
+        try {
+            val realUserDir = File(root, "user/0/com.oplus.aimemory").apply { mkdirs() }
+            val realDbDir = File(realUserDir, "databases").apply { mkdirs() }
+            val realDb = File(realDbDir, "ai_memory").apply { writeText("cipher") }
+            val symlinkDataRoot = File(root, "data")
+            Files.createSymbolicLink(symlinkDataRoot.toPath(), File(root, "user/0").toPath())
+
+            val symlinkedDbDir = File(symlinkDataRoot, "com.oplus.aimemory/databases")
+            val symlinkedDbFile = File(symlinkedDbDir, "ai_memory")
+            assertTrue(ColorOsAiMemoryHook.isExpectedDatabaseFile(symlinkedDbFile, symlinkedDbDir))
+            assertTrue(ColorOsAiMemoryHook.isExpectedDatabaseFile(realDb, realDbDir))
+
+            // A symlinked database file escaping outside databases/ must still be rejected.
+            val outsideSecret = File(root, "outside.db").apply { writeText("nope") }
+            val escapingLink = File(realDbDir, "memory.db")
+            Files.createSymbolicLink(escapingLink.toPath(), outsideSecret.toPath())
+            assertFalse(ColorOsAiMemoryHook.isExpectedDatabaseFile(escapingLink, realDbDir))
+
+            // A symlinked file pointing to a different filename inside databases/ must also be rejected.
+            val renamedLink = File(realDbDir, "memories.db")
+            Files.createSymbolicLink(renamedLink.toPath(), realDb.toPath())
+            assertFalse(ColorOsAiMemoryHook.isExpectedDatabaseFile(renamedLink, realDbDir))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Suppress("unused")
+    private class FakeRoomDatabase {
+        class CompanionObj {
+            fun getOrCreate(ctx: android.content.Context): FakeRoomDatabase {
+                val created = FakeRoomDatabase()
+                instance = created
+                return created
+            }
+        }
+
+        companion object {
+            @JvmField val companionObj = CompanionObj()
+            @JvmField @Volatile var instance: FakeRoomDatabase? = null
+        }
+    }
+
+    @Test fun resolveRoomInstanceReadsStaticSingletonOrInitializesViaCompanion() {
+        FakeRoomDatabase.instance = null
+        // Without a context, an uninitialized singleton returns null.
+        assertNull(ColorOsAiMemoryHook.resolveRoomInstance(null, FakeRoomDatabase::class.java))
+
+        // With an already-initialized singleton, returns it directly without needing a context.
+        val existing = FakeRoomDatabase()
+        FakeRoomDatabase.instance = existing
+        assertSame(existing, ColorOsAiMemoryHook.resolveRoomInstance(null, FakeRoomDatabase::class.java))
+
+        // Cold-start path: null singleton + Context initializes via Companion factory method.
+        FakeRoomDatabase.instance = null
+        val stubCtx = android.content.ContextWrapper(null)
+        val created = ColorOsAiMemoryHook.resolveRoomInstance(stubCtx, FakeRoomDatabase::class.java)
+        assertNotNull(created)
+        assertSame(FakeRoomDatabase.instance, created)
+        FakeRoomDatabase.instance = null
     }
 }

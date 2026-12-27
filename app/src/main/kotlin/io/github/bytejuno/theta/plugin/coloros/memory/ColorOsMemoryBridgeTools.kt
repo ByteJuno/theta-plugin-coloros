@@ -93,8 +93,38 @@ internal class ColorOsMemoryBridgeClient(
             return null
         }
 
+        private val CONTENT_RUNTIME_ENV_KEYS = listOf(
+            "ANDROID_ROOT",
+            "ANDROID_DATA",
+            "ANDROID_STORAGE",
+            "ANDROID_ART_ROOT",
+            "ANDROID_I18N_ROOT",
+            "ANDROID_TZDATA_ROOT",
+            "BOOTCLASSPATH",
+            "DEX2OATBOOTCLASSPATH",
+        )
+
+        /**
+         * Whitelists only the read-only Android runtime env vars required by `/system/bin/content`
+         * (`app_process` / ART). Theta's root backend runs `env -i` by default, which causes
+         * `/system/bin/content` to exit 0 with empty stdout unless ART bootstrap vars are forwarded.
+         */
+        internal fun androidContentRuntimeEnv(
+            getenv: (String) -> String? = System::getenv,
+        ): Map<String, String> = buildMap {
+            for (key in CONTENT_RUNTIME_ENV_KEYS) {
+                val value = getenv(key)?.takeIf { it.isNotBlank() && '\u0000' !in it } ?: continue
+                put(key, value)
+            }
+        }
+
         fun fromContext(ctx: PluginContext): ColorOsMemoryBridgeClient = ColorOsMemoryBridgeClient { cmd ->
-            val res = ctx.terminal.exec(cmd, mode = TerminalMode.ROOT, timeoutMs = 12_000L)
+            val res = ctx.terminal.exec(
+                command = cmd,
+                mode = TerminalMode.ROOT,
+                environment = androidContentRuntimeEnv(),
+                timeoutMs = 12_000L,
+            )
             res.isSuccess to (if (res.stdout.isNotBlank()) res.stdout else res.stderr.ifBlank { res.error.orEmpty() })
         }
     }
