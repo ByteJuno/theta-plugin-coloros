@@ -17,7 +17,7 @@ import java.util.Locale
  */
 object ColorOsSuiteConfig {
     const val PLUGIN_ID = "io.github.bytejuno.theta.plugin.coloros"
-    const val PLUGIN_VERSION = "1.1.5"
+    const val PLUGIN_VERSION = "1.1.6"
 
     const val THETA_PACKAGE = "io.github.bytejuno.thetacore"
     const val THETA_MAIN_ACTIVITY = "io.github.bytejuno.thetacore.MainActivity"

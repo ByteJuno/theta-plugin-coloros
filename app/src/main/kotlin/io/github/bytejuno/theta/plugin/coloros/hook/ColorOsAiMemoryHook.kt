@@ -27,6 +27,8 @@ import java.lang.reflect.Modifier
 internal object ColorOsAiMemoryHook {
     private const val PROVIDER_CLASS = "com.oplus.aimemory.provider.DataShareProvider"
     private const val MEMORY_DB_CLASS = "com.oplus.aimemory.db.MemoryDatabase"
+    private const val SQLCIPHER_DB_CLASS = "net.zetetic.database.sqlcipher.SQLiteDatabase"
+    private const val SUPPORT_OPEN_HELPER_CLASS = "androidx.sqlite.db.SupportSQLiteOpenHelper"
     private const val ROOT_UID = 0
 
     fun install(env: HookEnvironment): Int {
@@ -69,9 +71,12 @@ internal object ColorOsAiMemoryHook {
                 if (args == null || !ColorOsMemoryQueryEngine.validRequest(op, args)) {
                     errorJson("INVALID_ARGUMENT", "Invalid memory request.")
                 } else {
-                    executeWithLiveDatabase(ctx, env.classLoader, op, args)
+                    executeWithLiveDatabase(ctx, env.classLoader, op, args, env)
                 }
-            }.getOrElse { errorJson("DB_UNAVAILABLE", "Unable to read ColorOS memory.") }
+            }.getOrElse { err ->
+                env.logDiagnostic("ColorOsAiMemory error=${err.javaClass.simpleName}")
+                errorJson("DB_UNAVAILABLE", "Unable to read ColorOS memory.")
+            }
             call.returnEarly(responseBundle(json))
         }
         env.logDiagnostic("ColorOsAiMemoryHook installed=$count")
@@ -109,48 +114,168 @@ internal object ColorOsAiMemoryHook {
         return thetaUid != null && callingUid == thetaUid
     }
 
+    /**
+     * Validates that [file] resolves inside [databaseDir] with the exact expected filename.
+     * Tolerates Android's standard `/data/data -> /data/user/0` directory symlink while still
+     * rejecting database file symlinks that escape the app's own `databases/` directory.
+     */
+    internal fun isExpectedDatabaseFile(file: File, databaseDir: File): Boolean = runCatching {
+        val expectedDir = databaseDir.canonicalFile
+        val canonical = file.canonicalFile
+        canonical.parentFile == expectedDir && canonical.name == file.name
+    }.getOrDefault(false)
+
     private fun executeWithLiveDatabase(
         context: Context,
         loader: ClassLoader?,
         op: String,
         args: JSONObject,
+        env: HookEnvironment? = null,
     ): String {
         val file = listOf("ai_memory", "ai_memory.db", "memory.db", "memories.db")
             .map { context.getDatabasePath(it) }.firstOrNull { it.isFile }
             ?: return errorJson("DB_NOT_FOUND", "Memory database missing.")
-        if (file.canonicalFile != file.absoluteFile) return errorJson("DB_PATH", "Unexpected database path.")
-        if (ColorOsMemoryQueryEngine.isPlaintextSqliteFile(file)) {
+        val databaseDir = context.getDatabasePath("ai_memory").parentFile
+            ?: return errorJson("DB_PATH", "Unexpected database path.")
+        if (!isExpectedDatabaseFile(file, databaseDir)) {
+            return errorJson("DB_PATH", "Unexpected database path.")
+        }
+        val canonicalFile = file.canonicalFile
+        if (ColorOsMemoryQueryEngine.isPlaintextSqliteFile(canonicalFile)) {
             val flags = SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
             // Never let Android's default corruption handler delete host-owned files.
-            return SQLiteDatabase.openDatabase(file.path, null, flags) { _ -> }.use { db ->
+            return SQLiteDatabase.openDatabase(canonicalFile.path, null, flags) { _ -> }.use { db ->
                 ColorOsMemoryQueryEngine.execute(db, op, args)
             }
         }
-        val connection = liveConnection(loader ?: context.classLoader, file)
+        val connection = liveConnection(context, loader ?: context.classLoader, canonicalFile, env)
             ?: return errorJson("DB_ENCRYPTED", "Open ColorOS AI Memory first; no matching active database.")
         return ColorOsMemoryQueryEngine.execute(connection, op, args)
     }
 
-    // Do not invoke a Room factory, open helper or close() on another app's connection.
-    private fun liveConnection(loader: ClassLoader, file: File): ReadOnlyQueryDatabase? {
-        val type = Class.forName(MEMORY_DB_CLASS, false, loader)
-        val singleton = type.declaredFields.singleOrNull { Modifier.isStatic(it.modifiers) && it.type == type }
-            ?: return null
-        singleton.isAccessible = true
-        val room = singleton.get(null) ?: return null
-        val databaseTypes = type.methods.filter {
-            it.parameterCount == 0 && it.returnType.name == "androidx.sqlite.db.SupportSQLiteOpenHelper"
-        }.map { it.returnType.getMethod("getReadableDatabase").returnType }.toSet()
-        var owner: Class<*>? = type
+    // Never close() the host app's live database handle.
+    private fun liveConnection(
+        context: Context,
+        loader: ClassLoader,
+        file: File,
+        env: HookEnvironment? = null,
+    ): ReadOnlyQueryDatabase? {
+        // 1. Prefer an already-open SQLCipher database handle (zero side effects).
+        findActiveSqlCipherConnection(loader, file)?.let { return it }
+
+        // 2. Inspect MemoryDatabase singleton (existing instance first, then cold-start singleton getter).
+        val type = runCatching { Class.forName(MEMORY_DB_CLASS, false, loader) }.getOrNull() ?: return null
+        val room = resolveRoomInstance(context, type)
+        if (room == null) {
+            env?.logDiagnostic("ColorOsAiMemory liveConnection: MemoryDatabase instance unavailable")
+            return null
+        }
+        extractSupportDatabase(room, type, file)?.let { return it }
+
+        // 3. Re-check active SQLCipher handles after singleton open helper initialized the DB.
+        findActiveSqlCipherConnection(loader, file)?.let { return it }
+        env?.logDiagnostic("ColorOsAiMemory liveConnection: no matching open SupportSQLiteDatabase")
+        return null
+    }
+
+    private fun findActiveSqlCipherConnection(loader: ClassLoader, file: File): ReadOnlyQueryDatabase? = runCatching {
+        val cipherClass = Class.forName(SQLCIPHER_DB_CLASS, false, loader)
+        val getter = cipherClass.getDeclaredMethod("getActiveDatabases").apply { isAccessible = true }
+        val active = getter.invoke(null) as? Collection<*> ?: return null
+        for (db in active) {
+            if (db == null) continue
+            adapter(db, file)?.let { return it }
+        }
+        null
+    }.getOrNull()
+
+    internal fun resolveRoomInstance(context: Context?, dbClass: Class<*>): Any? {
+        val singletonField = dbClass.declaredFields.singleOrNull {
+            Modifier.isStatic(it.modifiers) && it.type == dbClass
+        }
+        if (singletonField != null) {
+            runCatching {
+                singletonField.isAccessible = true
+                singletonField.get(null)
+            }.getOrNull()?.let { return it }
+        }
+        if (context == null) return null
+        val appCtx = context.applicationContext ?: context
+        // Try static Context -> MemoryDatabase getter on dbClass itself.
+        findContextFactoryMethod(dbClass, dbClass, requireStatic = true)?.let { method ->
+            runCatching {
+                method.isAccessible = true
+                method.invoke(null, appCtx)
+            }.getOrNull()?.let { return it }
+        }
+        // Try Kotlin Companion object static field (R8 may rename Companion to e.g. MemoryDatabase$a0).
+        for (field in dbClass.declaredFields) {
+            if (!Modifier.isStatic(field.modifiers)) continue
+            if (field.type == dbClass || field.type.isPrimitive || field.type.name.startsWith("java.")) continue
+            val companion = runCatching {
+                field.isAccessible = true
+                field.get(null)
+            }.getOrNull() ?: continue
+            val factory = findContextFactoryMethod(companion.javaClass, dbClass, requireStatic = false) ?: continue
+            runCatching {
+                factory.isAccessible = true
+                factory.invoke(companion, appCtx)
+            }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    private fun findContextFactoryMethod(
+        owner: Class<*>,
+        returnType: Class<*>,
+        requireStatic: Boolean,
+    ): java.lang.reflect.Method? {
+        val candidates = owner.methods.filter { method ->
+            Modifier.isStatic(method.modifiers) == requireStatic &&
+                returnType.isAssignableFrom(method.returnType) &&
+                method.parameterCount == 1 &&
+                Context::class.java.isAssignableFrom(method.parameterTypes[0])
+        }
+        return candidates.singleOrNull()
+    }
+
+    internal fun extractSupportDatabase(
+        room: Any,
+        dbClass: Class<*>,
+        file: File,
+    ): ReadOnlyQueryDatabase? {
+        val openHelperMethods = dbClass.methods.filter {
+            !Modifier.isStatic(it.modifiers) &&
+                it.parameterCount == 0 &&
+                it.returnType.name == SUPPORT_OPEN_HELPER_CLASS
+        }
+        val databaseTypes = openHelperMethods.mapNotNull { m ->
+            runCatching { m.returnType.getMethod("getReadableDatabase").returnType }.getOrNull()
+        }.toSet()
+        // First inspect cached volatile database field on RoomDatabase without triggering openHelper.
+        var owner: Class<*>? = room.javaClass
         while (owner != null) {
             for (field in owner.declaredFields) {
                 if (Modifier.isStatic(field.modifiers) || !Modifier.isVolatile(field.modifiers)) continue
                 if (field.type !in databaseTypes && field.type.name != "androidx.sqlite.db.SupportSQLiteDatabase") continue
-                field.isAccessible = true
-                val database = field.get(room) ?: continue
+                val database = runCatching {
+                    field.isAccessible = true
+                    field.get(room)
+                }.getOrNull() ?: continue
                 adapter(database, file)?.let { return it }
             }
             owner = owner.superclass
+        }
+        // Fallback: ask the Room singleton's SupportSQLiteOpenHelper for its readable database handle.
+        for (method in openHelperMethods) {
+            val openHelper = runCatching {
+                method.isAccessible = true
+                method.invoke(room)
+            }.getOrNull() ?: continue
+            val database = runCatching {
+                openHelper.javaClass.getMethod("getReadableDatabase").apply { isAccessible = true }.invoke(openHelper)
+            }.getOrNull() ?: continue
+            adapter(database, file)?.let { return it }
         }
         return null
     }
