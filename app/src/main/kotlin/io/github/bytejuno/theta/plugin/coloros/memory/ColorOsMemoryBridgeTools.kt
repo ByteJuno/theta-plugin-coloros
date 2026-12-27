@@ -30,10 +30,13 @@ internal class ColorOsMemoryBridgeClient(
     private val runRoot: suspend (String) -> Pair<Boolean, String>,
 ) {
     suspend fun query(operation: String, payload: JSONObject): Result<JsonObject> {
+        if (!ColorOsMemoryQueryEngine.validRequest(operation, payload)) {
+            return Result.failure(IllegalArgumentException("Invalid memory request."))
+        }
         val cmd = buildContentCallCommand(operation, payload.toString())
         val (ok, stdout) = runRoot(cmd)
         if (!ok) {
-            return Result.failure(IllegalStateException(stdout.ifBlank { "Root content call to com.oplus.aimemory failed." }))
+            return Result.failure(IllegalStateException("Root content call to com.oplus.aimemory failed."))
         }
         val jsonText = extractResultJson(stdout)
             ?: return Result.failure(IllegalStateException("ColorOS AI Memory hook bridge did not respond. Verify com.oplus.aimemory is in LSPosed scope and enabled."))
@@ -46,9 +49,12 @@ internal class ColorOsMemoryBridgeClient(
     companion object {
         fun buildContentCallCommand(operation: String, payloadJson: String): String {
             val uri = ColorOsSuiteConfig.shellQuote(ColorOsSuiteConfig.AI_MEMORY_PROVIDER_URI)
-            val method = ColorOsSuiteConfig.shellQuote(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_METHOD)
+            // A v1 provider would interpret a non-JSON payload as an empty filter.
+            val method = ColorOsSuiteConfig.shellQuote(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_ENCODED)
             val opArg = ColorOsSuiteConfig.shellQuote("${ColorOsSuiteConfig.AI_MEMORY_ARG_OP}:s:$operation")
-            val payloadArg = ColorOsSuiteConfig.shellQuote("${ColorOsSuiteConfig.AI_MEMORY_ARG_PAYLOAD}:s:$payloadJson")
+            // Avoid passing JSON delimiters, newlines and user text through `content`'s typed extras parser.
+            val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.toByteArray())
+            val payloadArg = ColorOsSuiteConfig.shellQuote("${ColorOsSuiteConfig.AI_MEMORY_ARG_PAYLOAD}:s:b64.$encoded")
             return "content call --uri $uri --method $method --extra $opArg --extra $payloadArg"
         }
 
@@ -136,11 +142,8 @@ internal class ColorOsMemorySearchTool(
         ) {
             return fail("INVALID_ARGUMENT", "Unsupported action '$action'.")
         }
-        val payload = JSONObject().apply {
-            (args["query"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { put("query", it) }
-            (args["memory_type"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { put("memory_type", it) }
-            (args["limit"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.let { put("limit", it) }
-        }
+        val payload = JSONObject(args.toString()).apply { remove("action") }
+        if (!ColorOsMemoryQueryEngine.validRequest(action, payload)) return fail("INVALID_ARGUMENT", "Invalid memory filters.")
         return try {
             val result = client.query(action, payload).getOrElse { err ->
                 return fail("BRIDGE_UNAVAILABLE", err.message ?: "ColorOS AI Memory unavailable.")
@@ -160,7 +163,7 @@ internal class ColorOsMemorySearchTool(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            fail("QUERY_FAILED", error.message ?: "ColorOS AI Memory search failed.")
+            fail("QUERY_FAILED", "ColorOS AI Memory search failed.")
         }
     }
 
@@ -195,7 +198,7 @@ internal class ColorOsMemoryGetTool(
 
     override suspend fun call(args: JsonObject, env: ToolEnv): ToolResult {
         val memoryId = (args["memory_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-            ?.takeIf { it.isNotEmpty() }
+            ?.takeIf { it.length in 1..128 && '\u0000' !in it && args.size == 1 }
             ?: return ToolResult(
                 text = "memory_id is required.",
                 structured = buildJsonObject { put("code", "INVALID_ARGUMENT") },
@@ -223,7 +226,7 @@ internal class ColorOsMemoryGetTool(
             throw cancelled
         } catch (error: Exception) {
             ToolResult(
-                text = error.message ?: "Failed to read ColorOS AI Memory entry.",
+                text = "Failed to read ColorOS AI Memory entry.",
                 structured = buildJsonObject { put("code", "QUERY_FAILED") },
                 isError = true,
                 effect = ToolEffect.NONE,

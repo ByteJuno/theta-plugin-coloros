@@ -17,33 +17,20 @@ internal object BreenoActivityPolicy {
         "license", "feedback", "update", "training", "enroll", "wakeword",
     )
 
-    private val wakeupKeywords = listOf(
-        "assist", "speech", "voice", "wakeup", "breeno", "dialog", "aichat", "chat", "home", "main",
-    )
-
     fun shouldIntercept(activityClassName: String, intentAction: String?): Boolean {
         val lowerClass = activityClassName.lowercase(Locale.ROOT)
         if (ignoredKeywords.any { it in lowerClass }) return false
-        if (intentAction == Intent.ACTION_ASSIST || intentAction == Intent.ACTION_VOICE_COMMAND) return true
-        return wakeupKeywords.any { it in lowerClass }
+        // The package itself contains both "speech" and "assist". A launcher or normal chat
+        // must never count as a wakeup, even if its component name sounds assistant-related.
+        return when (intentAction) {
+            Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND, "android.intent.action.VOICE_ASSIST" -> true
+            null -> activityClassName == "${ColorOsSuiteConfig.TARGET_BREENO}.aichat.WakeupActivity"
+            else -> false
+        }
     }
 
-    fun extractQuery(intent: Intent?): String? {
-        if (intent == null) return null
-        val candidateKeys = listOf(
-            Intent.EXTRA_TEXT,
-            "query",
-            "speech_text",
-            "voice_text",
-            "asr_text",
-            "input_text",
-            "text",
-        )
-        for (key in candidateKeys) {
-            val value = runCatching { intent.getStringExtra(key) }.getOrNull()?.trim()
-            if (!value.isNullOrEmpty() && value.length <= 2000) return value
-        }
-        return null
+    fun extractQuery(intent: Intent): String? = WakeupText.voice { key ->
+        intent.getCharSequenceExtra(key)
     }
 }
 
@@ -64,7 +51,9 @@ internal object BreenoWakeupHook {
             fallbackParams = listOf("android.os.Bundle"),
         ) { call ->
             val activity = call.thisObject as? Activity ?: return@beforeOverloadsOrSingle
-            maybeIntercept(env, activity, activity.intent, "onCreate")
+            if (!activity.isFinishing && call.args.firstOrNull() == null) {
+                maybeIntercept(env, activity, activity.intent, "onCreate")
+            }
         }
 
         count += HookReflect.beforeOverloadsOrSingle(
@@ -74,7 +63,7 @@ internal object BreenoWakeupHook {
             fallbackParams = listOf("android.content.Intent"),
         ) { call ->
             val activity = call.thisObject as? Activity ?: return@beforeOverloadsOrSingle
-            val intent = (call.args.firstOrNull() as? Intent) ?: activity.intent
+            val intent = call.args.firstOrNull() as? Intent ?: return@beforeOverloadsOrSingle
             maybeIntercept(env, activity, intent, "onNewIntent")
         }
 
@@ -85,20 +74,13 @@ internal object BreenoWakeupHook {
     private fun maybeIntercept(env: HookEnvironment, activity: Activity, intent: Intent?, stage: String) {
         if (activity.packageName != ColorOsSuiteConfig.TARGET_BREENO) return
         val cls = activity.javaClass.name
-        if (!BreenoActivityPolicy.shouldIntercept(cls, intent?.action)) return
+        if (intent == null || !BreenoActivityPolicy.shouldIntercept(cls, intent.action)) return
         val cfg = ColorOsSuiteConfig.readFromResolver(activity.contentResolver)
         if (!cfg.breenoEnabled) return
-        if (!debouncer.tryAcquire()) {
-            runCatching { activity.finish() }
-            return
+        val launched = debouncer.launch {
+            // Intent extras alone don't authenticate the origin of a transcript. Keep it editable.
+            ColorOsSuiteConfig.launchWakeup(env, activity, BreenoActivityPolicy.extractQuery(intent), autoSend = false)
         }
-        val query = BreenoActivityPolicy.extractQuery(intent)
-        val launched = ColorOsSuiteConfig.launchWakeup(
-            env = env,
-            context = activity,
-            initialText = query,
-            autoSend = !query.isNullOrBlank(),
-        )
         if (launched) {
             env.logDiagnostic("Breeno[$stage] intercepted ${cls.substringAfterLast('.')} -> Theta")
             runCatching { activity.finish() }
@@ -108,22 +90,23 @@ internal object BreenoWakeupHook {
 
 /** Pure intent classification for ColorOS Direct / 识屏 (`com.coloros.colordirectservice`). */
 internal object ColorDirectPolicy {
-    fun isScreenCollectTrigger(className: String, intent: Intent?): Boolean {
-        val lower = className.lowercase(Locale.ROOT)
-        if ("setting" in lower || "preference" in lower) return false
-        if ("collect" in lower || "direct" in lower || "ocr" in lower || "screen" in lower) return true
-        val action = intent?.action?.lowercase(Locale.ROOT).orEmpty()
-        return "direct" in action || "collect" in action || "finger" in action
-    }
+    fun isScreenCollectTrigger(className: String, intent: Intent?): Boolean =
+        collect(className, intent) != null
 
-    fun extractDirectText(intent: Intent?): String? {
-        if (intent == null) return null
-        val keys = listOf(Intent.EXTRA_TEXT, "direct_text", "ocr_text", "text", "query")
-        for (key in keys) {
-            val text = runCatching { intent.getStringExtra(key) }.getOrNull()?.trim()
-            if (!text.isNullOrEmpty() && text.length <= 4000) return text
+    @Suppress("DEPRECATION")
+    fun collect(className: String, intent: Intent?): DirectGesture? {
+        if (intent == null || !DirectGesture.isCollectActivity(className)) return null
+        val ext = runCatching {
+            intent.getStringExtra("directExt")?.takeIf { it.isNotBlank() } ?: run {
+                // OEM builds parcel this extra differently. Validate its exact runtime type
+                // before touching the OEM getter, even on Android 13's untyped fallback.
+                val info = intent.extras?.get("startInfo") ?: return null
+                DirectGesture.extensionFrom(info)
+            }
+        }.getOrNull() ?: return null
+        return DirectGesture.parse(ext) { key ->
+            intent.getCharSequenceExtra(key)
         }
-        return null
     }
 }
 
@@ -144,7 +127,9 @@ internal object ColorDirectHook {
             fallbackParams = listOf("android.os.Bundle"),
         ) { call ->
             val activity = call.thisObject as? Activity ?: return@beforeOverloadsOrSingle
-            maybeIntercept(env, activity, activity.intent, "onCreate")
+            if (!activity.isFinishing && call.args.firstOrNull() == null) {
+                maybeIntercept(env, activity, activity.intent, "onCreate")
+            }
         }
 
         count += HookReflect.beforeOverloadsOrSingle(
@@ -154,7 +139,7 @@ internal object ColorDirectHook {
             fallbackParams = listOf("android.content.Intent"),
         ) { call ->
             val activity = call.thisObject as? Activity ?: return@beforeOverloadsOrSingle
-            val intent = (call.args.firstOrNull() as? Intent) ?: activity.intent
+            val intent = call.args.firstOrNull() as? Intent ?: return@beforeOverloadsOrSingle
             maybeIntercept(env, activity, intent, "onNewIntent")
         }
 
@@ -165,14 +150,11 @@ internal object ColorDirectHook {
     private fun maybeIntercept(env: HookEnvironment, activity: Activity, intent: Intent?, stage: String) {
         if (activity.packageName != ColorOsSuiteConfig.TARGET_COLOR_DIRECT) return
         val cls = activity.javaClass.name
-        if (!ColorDirectPolicy.isScreenCollectTrigger(cls, intent)) return
+        val gesture = ColorDirectPolicy.collect(cls, intent) ?: return
         if (!ColorOsSuiteConfig.readFromResolver(activity.contentResolver).directEnabled) return
-        if (!debouncer.tryAcquire()) {
-            runCatching { activity.finish() }
-            return
+        val launched = debouncer.launch {
+            ColorOsSuiteConfig.launchWakeup(env, activity, initialText = gesture.text, autoSend = false)
         }
-        val text = ColorDirectPolicy.extractDirectText(intent)
-        val launched = ColorOsSuiteConfig.launchWakeup(env, activity, initialText = text, autoSend = false)
         if (launched) {
             env.logDiagnostic("ColorDirect[$stage] intercepted ${cls.substringAfterLast('.')} -> Theta")
             runCatching { activity.finish() }
@@ -190,12 +172,15 @@ internal object ColorDirectHook {
 internal object SystemUiAssistantHookPolicy {
     const val ASSIST_MANAGER = "com.android.systemui.assist.AssistManager"
     const val NAV_BAR_HELPER = "com.android.systemui.navigationbar.NavBarHelper"
+    const val OCR_BUSINESS = "com.oplus.systemui.navigationbar.ocrscreen.OplusOcrScreenBusiness"
+    private val mangledAssist = Regex("startAssist\\$[0-9]+")
 
     fun matches(className: String, methodName: String): Boolean = when (className) {
         ASSIST_MANAGER -> methodName == "startAssist" ||
             methodName == "startAssistInternal" ||
-            methodName.startsWith("startAssist$")
+            mangledAssist.matches(methodName)
         NAV_BAR_HELPER -> methodName == "startAssistant"
+        OCR_BUSINESS -> methodName == "onLongPressed"
         else -> false
     }
 }
@@ -210,6 +195,7 @@ internal object SystemUiNavAssistHook {
     private val debouncer = TriggerDebouncer(minIntervalMs = 700L)
 
     private val hookClasses = listOf(
+        SystemUiAssistantHookPolicy.OCR_BUSINESS,
         SystemUiAssistantHookPolicy.ASSIST_MANAGER,
         SystemUiAssistantHookPolicy.NAV_BAR_HELPER,
     )
@@ -223,7 +209,10 @@ internal object SystemUiNavAssistHook {
                 continue
             }
             val methods = runCatching { clazz.declaredMethods.toList() }.getOrDefault(emptyList())
-                .filter { SystemUiAssistantHookPolicy.matches(className, it.name) }
+                .filter {
+                    it.returnType == Void.TYPE && SystemUiAssistantHookPolicy.matches(className, it.name) &&
+                        (className != SystemUiAssistantHookPolicy.OCR_BUSINESS || it.parameterCount == 0)
+                }
             if (methods.isEmpty()) {
                 val declared = runCatching {
                     clazz.declaredMethods.joinToString(",") { it.name }
@@ -236,7 +225,7 @@ internal object SystemUiNavAssistHook {
             )
             for (method in methods) {
                 val hooked = runCatching {
-                    env.beforeDeclaredMethod(method) { call -> onAssistEntry(env, call) }
+                    env.beforeDeclaredMethod(method) { call -> onAssistEntry(env, call, method.name) }
                     true
                 }.getOrElse {
                     env.logDiagnostic(
@@ -247,15 +236,6 @@ internal object SystemUiNavAssistHook {
                 }
                 if (hooked) count += 1
             }
-        }
-        if (count == 0) {
-            // Legacy fallback for ROM builds that still declare the plain AOSP `startAssist`.
-            count += HookReflect.beforeOverloadsOrSingle(
-                env = env,
-                className = SystemUiAssistantHookPolicy.ASSIST_MANAGER,
-                methodName = "startAssist",
-                fallbackParams = listOf("android.os.Bundle"),
-            ) { call -> onAssistEntry(env, call) }
         }
         env.logDiagnostic("SystemUiNavAssistHook installed=$count")
         return count
@@ -271,41 +251,46 @@ internal object SystemUiNavAssistHook {
         return runCatching { Class.forName(className) }.getOrNull()
     }
 
-    private fun onAssistEntry(env: HookEnvironment, call: HookCall) {
+    private fun onAssistEntry(env: HookEnvironment, call: HookCall, source: String) {
         val args = call.args
+        val target = call.thisObject
         val context = (args.firstOrNull { it is Context } as? Context)
-            ?: (HookReflect.findFieldValue(call.thisObject, "mContext") as? Context)
+            ?: (HookReflect.findFieldValue(target, "mContext", "context", "mOcrContext") as? Context)
+            ?: runCatching { target?.javaClass?.getMethod("getContext")?.invoke(target) as? Context }.getOrNull()
             ?: (env.appContext as? Context)
             ?: return
         val cfg = ColorOsSuiteConfig.readFromResolver(context.contentResolver)
         if (!cfg.sysuiNavEnabled) return
-        if (!debouncer.tryAcquire()) {
-            call.returnEarly(null)
-            return
-        }
         val bundle = args.firstOrNull { it is Bundle } as? Bundle
-        val initialText = bundle?.getString(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-        if (cfg.sysuiHaptic) {
-            triggerOplusNavVibration(context, env.classLoader)
+        val initialText = bundle?.getCharSequence(Intent.EXTRA_TEXT)?.take(4000)?.toString()?.takeIf { it.isNotBlank() }
+        val handled = debouncer.launch {
+            if (!ColorOsSuiteConfig.launchWakeup(env, context, initialText = initialText)) return@launch false
+            val haptic = WakeupHaptic.request(context, cfg.sysuiHaptic) {
+                triggerOplusNavVibration(context, env.classLoader)
+            }
+            env.logDiagnostic("SystemUI[$source] launched Theta haptic=$haptic")
+            true
         }
-        val launched = ColorOsSuiteConfig.launchWakeup(env, context, initialText = initialText)
-        if (launched) {
-            env.logDiagnostic("SystemUI[assist] launched Theta")
-            call.returnEarly(null)
-        }
+        if (handled) call.returnEarly(null)
     }
 
-    private fun triggerOplusNavVibration(context: Context, loader: ClassLoader?) {
-        runCatching {
-            val clazz = Class.forName(OPLUS_VIBRATION_HELPER, false, loader ?: context.classLoader)
-            val instance = clazz.methods.firstOrNull {
-                it.name == "getInstance" && it.parameterCount == 1
-            }?.invoke(null, context) ?: return
-            val vibrate = clazz.methods.firstOrNull {
-                it.name == "vibrateCustomized" && it.parameterCount in 1..2
-            } ?: return
-            if (vibrate.parameterCount == 1) vibrate.invoke(instance, 0)
-            else vibrate.invoke(instance, 0, true)
+    private fun triggerOplusNavVibration(context: Context, loader: ClassLoader?): Boolean {
+        val clazz = Class.forName(OPLUS_VIBRATION_HELPER, false, loader ?: context.classLoader)
+        val instance = clazz.getDeclaredMethod("getInstance", Context::class.java).apply { isAccessible = true }
+            .invoke(null, context) ?: return false
+        val ocr = runCatching {
+            clazz.getDeclaredMethod("vibrateCustomized", Context::class.java, Integer.TYPE, java.lang.Boolean.TYPE)
+        }.getOrNull()
+        if (ocr != null) {
+            ocr.isAccessible = true
+            return ocr.invoke(instance, context, 1, false) != false
         }
+        val vibrate = clazz.methods.firstOrNull {
+            it.name == "vibrateCustomized" && (it.parameterTypes.contentEquals(arrayOf(Integer.TYPE)) ||
+                it.parameterTypes.contentEquals(arrayOf(Integer.TYPE, java.lang.Boolean.TYPE)))
+        } ?: return false
+        val result = if (vibrate.parameterCount == 1) vibrate.invoke(instance, 0)
+            else vibrate.invoke(instance, 0, true)
+        return result != false
     }
 }

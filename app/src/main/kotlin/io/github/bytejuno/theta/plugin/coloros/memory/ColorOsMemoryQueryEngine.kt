@@ -25,6 +25,50 @@ object ColorOsMemoryQueryEngine {
     private const val MAX_FIELD_CHARS = 2400
     private const val MAX_RESULT_BYTES = 180 * 1024
 
+    private val memoryText = listOf(
+        "title", "content", "summary", "data_text", "data_text_cleanup", "data_abstract", "notes",
+        "app_name", "package_name", "scene_name", "classify", "data_category", "ocr_entity",
+    )
+    private val memoryFields = listOf("memory_id", "id", "memory_type", "created_time", "create_time",
+        "update_time", "start_time", "source_pkg", "pkg_name") + memoryText
+    private val placeText = listOf("name", "title", "address", "city", "poi_name", "content", "detail",
+        "full_address", "country", "province", "district", "location", "category", "sub_type", "reason", "insight")
+    private val placeFields = listOf("memory_id", "associate_memory_id", "id", "create_time", "latitude", "longitude") + placeText
+    private val relatedText = mapOf(
+        "ocr_text" to listOf("content", "text", "ocr_text"),
+        "ocr_entity" to listOf("content", "text"),
+        "notes" to listOf("content", "text", "notes"),
+        "attachments" to listOf("ocr_text", "text", "caption"),
+        "memory_address" to placeText,
+    )
+
+    private fun active(columns: Set<String>, alias: String): List<String> =
+        listOf("deleted", "recycle_time").filter { it in columns }.map { "$alias.${quoteIdentifier(it)} = 0" }
+
+    private fun link(columns: Set<String>) = listOf("associate_memory_id", "memory_id").firstOrNull { it in columns }
+    private fun key(columns: Set<String>) = listOf("memory_id", "id").firstOrNull { it in columns }
+
+    internal fun validRequest(op: String, args: JSONObject): Boolean {
+        val keys = when (op) {
+            OP_SEARCH_MEMORIES, OP_RECENT_MEMORIES -> setOf("limit", "query", "memory_type")
+            OP_SEARCH_PLACES -> setOf("limit", "query")
+            OP_GET_MEMORY -> setOf("memory_id")
+            else -> return false
+        }
+        if (op == OP_GET_MEMORY && !args.has("memory_id")) return false
+        return args.keys().asSequence().all { name ->
+            val value = args.opt(name)
+            name in keys && when (name) {
+                "limit" -> value is Int && value in 1..MAX_LIMIT
+                else -> value is String && '\u0000' !in value && when (name) {
+                    "memory_id" -> value.isNotBlank() && value.length <= 128
+                    "query" -> value.length <= 200
+                    else -> value.length <= 64
+                }
+            }
+        }
+    }
+
     private val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
 
     fun isPlaintextSqliteFile(file: File): Boolean {
@@ -51,9 +95,10 @@ object ColorOsMemoryQueryEngine {
 
     internal fun execute(database: ReadOnlyQueryDatabase, operation: String, args: JSONObject): String {
         return try {
+            if (!validRequest(operation, args)) return errorJson("INVALID_ARGUMENT", "Invalid memory request.")
             val result = when (operation) {
                 OP_SEARCH_MEMORIES -> searchMemories(database, args)
-                OP_RECENT_MEMORIES -> recentMemories(database, args)
+                OP_RECENT_MEMORIES -> searchMemories(database, args)
                 OP_GET_MEMORY -> getMemory(database, args)
                 OP_SEARCH_PLACES -> searchPlaces(database, args)
                 else -> errorJson("UNSUPPORTED_OP", "Unsupported operation: $operation")
@@ -64,13 +109,8 @@ object ColorOsMemoryQueryEngine {
                 result
             }
         } catch (error: Exception) {
-            errorJson("QUERY_ERROR", error.message?.take(240) ?: error.javaClass.simpleName)
+            errorJson("QUERY_ERROR", "Memory query failed.")
         }
-    }
-
-    private fun recentMemories(db: ReadOnlyQueryDatabase, args: JSONObject): String {
-        val limit = args.optInt("limit", DEFAULT_LIMIT).coerceIn(1, MAX_LIMIT)
-        return runMemoriesQuery(db, query = "", memoryType = args.optString("memory_type", ""), limit = limit)
     }
 
     private fun searchMemories(db: ReadOnlyQueryDatabase, args: JSONObject): String {
@@ -91,55 +131,48 @@ object ColorOsMemoryQueryEngine {
             return errorJson("TABLE_MISSING", "ColorOS AI Memory table 'memories' was not found.")
         }
         val columns = tableColumns(db, "memories")
-        val selectedCols = pickColumns(
-            columns,
-            listOf(
-                "memory_id", "id", "title", "content", "summary", "memory_type",
-                "source_pkg", "pkg_name", "start_time", "create_time", "update_time",
-            ),
-        )
+        val selectedCols = memoryFields.filter { it in columns }
         if (selectedCols.isEmpty()) {
             return errorJson("SCHEMA_EMPTY", "Unable to inspect readable columns on table 'memories'.")
         }
 
-        val whereClauses = mutableListOf<String>()
+        val whereClauses = active(columns, "memories").toMutableList()
         val bindArgs = mutableListOf<String>()
 
-        if (memoryType.isNotEmpty() && "memory_type" in columns) {
+        if (memoryType.isNotEmpty()) {
+            if ("memory_type" !in columns) return errorJson("UNSUPPORTED_FILTER", "Memory type is unavailable.")
             whereClauses += "${quoteIdentifier("memory_type")} = ?"
             bindArgs += memoryType
         }
         if (query.isNotEmpty()) {
             val pattern = "%${escapeLike(query)}%"
-            val searchable = listOf("title", "content", "summary").filter { it in columns }
+            val searchable = memoryText.filter { it in columns }
             val subClauses = mutableListOf<String>()
             for (col in searchable) {
                 subClauses += "${quoteIdentifier(col)} LIKE ? ESCAPE '\\'"
                 bindArgs += pattern
             }
-            val idCol = if ("memory_id" in columns) "memory_id" else if ("id" in columns) "id" else null
+            val idCol = key(columns)
             if (idCol != null) {
-                for ((auxTable, auxTextCol) in listOf("ocr_text" to "content", "notes" to "content", "ocr_entity" to "content")) {
-                    if (auxTable in tables) {
-                        val auxCols = tableColumns(db, auxTable)
-                        val joinCol = when {
-                            "associate_memory_id" in auxCols -> "associate_memory_id"
-                            "memory_id" in auxCols -> "memory_id"
-                            else -> null
-                        }
-                        if (joinCol != null && auxTextCol in auxCols) {
-                            subClauses += "EXISTS (SELECT 1 FROM ${quoteIdentifier(auxTable)} WHERE ${quoteIdentifier(auxTable)}.${quoteIdentifier(joinCol)} = memories.${quoteIdentifier(idCol)} AND ${quoteIdentifier(auxTable)}.${quoteIdentifier(auxTextCol)} LIKE ? ESCAPE '\\')"
-                            bindArgs += pattern
-                        }
+                for ((table, fields) in relatedText) {
+                    if (table !in tables) continue
+                    val aux = tableColumns(db, table)
+                    val join = link(aux) ?: continue
+                    val terms = fields.filter { it in aux }.map {
+                        bindArgs += pattern
+                        "a.${quoteIdentifier(it)} LIKE ? ESCAPE '\\'"
                     }
+                    if (terms.isEmpty()) continue
+                    val conditions = active(aux, "a") + "a.${quoteIdentifier(join)} = memories.${quoteIdentifier(idCol)}" +
+                        terms.joinToString(" OR ", "(", ")")
+                    subClauses += "EXISTS (SELECT 1 FROM ${quoteIdentifier(table)} a WHERE ${conditions.joinToString(" AND ")})"
                 }
             }
-            if (subClauses.isNotEmpty()) {
-                whereClauses += "(" + subClauses.joinToString(" OR ") + ")"
-            }
+            if (subClauses.isEmpty()) return errorJson("UNSUPPORTED_FILTER", "No searchable memory fields.")
+            whereClauses += "(" + subClauses.joinToString(" OR ") + ")"
         }
 
-        val orderCol = listOf("update_time", "create_time", "start_time", "id").firstOrNull { it in columns }
+        val orderCol = listOf("created_time", "update_time", "create_time", "start_time", "id").firstOrNull { it in columns }
         val sql = buildString {
             append("SELECT ")
             append(selectedCols.joinToString(", ") { quoteIdentifier(it) })
@@ -171,24 +204,23 @@ object ColorOsMemoryQueryEngine {
             "id" in columns -> "id"
             else -> return errorJson("SCHEMA_MISSING_ID", "No memory_id column found.")
         }
-        val cols = columns.sorted().take(24)
-        val sql = "SELECT ${cols.joinToString(", ") { quoteIdentifier(it) }} FROM memories WHERE ${quoteIdentifier(idCol)} = ? LIMIT 1"
+        val cols = memoryFields.filter { it in columns }
+        val where = active(columns, "memories") + "${quoteIdentifier(idCol)} = ?"
+        val sql = "SELECT ${cols.joinToString(", ") { quoteIdentifier(it) }} FROM memories WHERE ${where.joinToString(" AND ")} LIMIT 1"
         val rows = queryRows(db, sql, arrayOf(memoryId))
         if (rows.length() == 0) {
-            return errorJson("NOT_FOUND", "Memory '$memoryId' not found.")
+            return errorJson("NOT_FOUND", "Memory not found.")
         }
         val record = rows.getJSONObject(0)
         val related = JSONObject()
-        for (auxTable in listOf("ocr_text", "notes", "memory_address", "ocr_entity")) {
+        for ((auxTable, fields) in relatedText) {
             if (auxTable !in tables) continue
             val auxCols = tableColumns(db, auxTable)
-            val joinCol = when {
-                "associate_memory_id" in auxCols -> "associate_memory_id"
-                "memory_id" in auxCols -> "memory_id"
-                else -> continue
-            }
-            val selected = auxCols.sorted().take(12)
-            val auxSql = "SELECT ${selected.joinToString(", ") { quoteIdentifier(it) }} FROM ${quoteIdentifier(auxTable)} WHERE ${quoteIdentifier(joinCol)} = ? LIMIT 5"
+            val joinCol = link(auxCols) ?: continue
+            val selected = (if (auxTable == "memory_address") placeFields else fields).filter { it in auxCols }
+            if (selected.isEmpty()) continue
+            val condition = active(auxCols, "a") + "a.${quoteIdentifier(joinCol)} = ?"
+            val auxSql = "SELECT ${selected.joinToString(", ") { quoteIdentifier(it) }} FROM ${quoteIdentifier(auxTable)} a WHERE ${condition.joinToString(" AND ")} LIMIT 5"
             val auxRows = queryRows(db, auxSql, arrayOf(memoryId))
             if (auxRows.length() > 0) related.put(auxTable, auxRows)
         }
@@ -209,19 +241,27 @@ object ColorOsMemoryQueryEngine {
             else -> return errorJson("TABLE_MISSING", "No saved places table found in ColorOS AI Memory.")
         }
         val columns = tableColumns(db, targetTable)
-        val selected = columns.sorted().take(16)
+        val selected = placeFields.filter { it in columns }
+        if (selected.isEmpty()) return errorJson("SCHEMA_EMPTY", "No readable place fields.")
         val bindArgs = mutableListOf<String>()
-        val where = if (query.isNotEmpty()) {
+        val conditions = active(columns, "p").toMutableList()
+        val parent = link(columns)
+        if (parent != null || targetTable == "memory_address") {
+            val memories = tableColumns(db, "memories")
+            val id = key(memories)
+            if (id == null || parent == null) return errorJson("SCHEMA_MISSING_ID", "Cannot verify parent memory.")
+            val check = active(memories, "m") + "m.${quoteIdentifier(id)} = p.${quoteIdentifier(parent)}"
+            conditions += "EXISTS (SELECT 1 FROM memories m WHERE ${check.joinToString(" AND ")})"
+        }
+        if (query.isNotEmpty()) {
             val pattern = "%${escapeLike(query)}%"
-            val textCols = columns.filter {
-                it in setOf("name", "title", "address", "city", "poi_name", "content", "detail")
-            }
-            if (textCols.isEmpty()) "" else {
-                textCols.forEach { bindArgs += pattern }
-                " WHERE " + textCols.joinToString(" OR ") { "${quoteIdentifier(it)} LIKE ? ESCAPE '\\'" }
-            }
-        } else ""
-        val sql = "SELECT ${selected.joinToString(", ") { quoteIdentifier(it) }} FROM ${quoteIdentifier(targetTable)}$where LIMIT $limit"
+            val textCols = placeText.filter { it in columns }
+            if (textCols.isEmpty()) return errorJson("UNSUPPORTED_FILTER", "No searchable place fields.")
+            textCols.forEach { bindArgs += pattern }
+            conditions += textCols.joinToString(" OR ", "(", ")") { "${quoteIdentifier(it)} LIKE ? ESCAPE '\\'" }
+        }
+        val where = if (conditions.isEmpty()) "" else conditions.joinToString(" AND ", " WHERE ")
+        val sql = "SELECT ${selected.joinToString(", ") { quoteIdentifier(it) }} FROM ${quoteIdentifier(targetTable)} p$where LIMIT $limit"
         val rows = queryRows(db, sql, bindArgs.toTypedArray())
         return JSONObject()
             .put("ok", true)
@@ -254,11 +294,6 @@ object ColorOsMemoryQueryEngine {
         return result
     }
 
-    private fun pickColumns(available: Set<String>, preferred: List<String>): List<String> {
-        val matched = preferred.filter { it in available }
-        return if (matched.isNotEmpty()) matched else available.sorted().take(10)
-    }
-
     private fun queryRows(db: ReadOnlyQueryDatabase, sql: String, args: Array<String>): JSONArray {
         val array = JSONArray()
         db.rawQuery(sql, if (args.isEmpty()) null else args).use { cursor ->
@@ -275,7 +310,7 @@ object ColorOsMemoryQueryEngine {
                             val text = cursor.getString(i).orEmpty()
                             obj.put(colName, if (text.length > MAX_FIELD_CHARS) text.take(MAX_FIELD_CHARS) + "…" else text)
                         }
-                        Cursor.FIELD_TYPE_BLOB -> obj.put(colName, "<blob:${cursor.getBlob(i)?.size ?: 0}B>")
+                        Cursor.FIELD_TYPE_BLOB -> Unit
                     }
                 }
                 array.put(obj)

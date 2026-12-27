@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteConfig
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteSettings
@@ -139,14 +140,17 @@ internal fun ColorOsSettingsScreen(
             try {
                 val res = withContext(Dispatchers.IO) {
                     context.terminal.exec(
-                        ColorOsSuiteConfig.buildSecurePutCommand(key, value),
+                        ColorOsSuiteConfig.buildSecurePutCommand(key, value) + " && " +
+                            ColorOsSuiteConfig.buildSecureGetCommand(key),
                         mode = TerminalMode.ROOT,
                         timeoutMs = 10_000L,
                     )
                 }
-                if (res.isSuccess) {
+                if (res.isSuccess && res.stdout.trim() == value) {
                     settings = next(settings)
-                    notice = "已更新「$label」配置（热生效，无需重启）。"
+                    notice = "已写入并核对「$label」，下次触发时读取。"
+                } else if (res.isSuccess) {
+                    notice = "「$label」回读不一致，请刷新确认，未更改显示状态。"
                 } else {
                     notice = "写入配置失败（请确认已授权 Root）：${res.stderr.ifBlank { res.error ?: "exit ${res.exitCode}" }}"
                 }
@@ -254,10 +258,12 @@ internal fun ColorOsSettingsScreen(
                                     "连接成功！最近读取到 ${arr?.size ?: 0} 条 ColorOS 闪记记录。"
                                 }
                             },
-                            onFailure = { "连接失败：${it.message ?: it.javaClass.simpleName}" },
+                            onFailure = { "连接失败，请核对闪记作用域，升级插件后重启闪记进程。" },
                         )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (error: Exception) {
+                        memoryProbeResult = "闪记探测失败：${error.javaClass.simpleName}"
                     } finally {
                         busy = false
                     }
@@ -418,7 +424,7 @@ private fun WakeupSubPage(
             ThetaDivider()
             ThetaSwitchRow(
                 title = "SystemUI 导航栏手势唤醒（com.android.systemui）",
-                subtitle = "拦截导航栏/角落助手手势；只会唤起 Theta，不会拉起 Google/Gemini",
+                subtitle = "接管 ColorOS 导航条长按识屏及角落助手手势，唤起 Theta",
                 checked = settings.sysuiNavEnabled,
                 onCheckedChange = onSetSysuiNav,
                 enabled = !busy,
@@ -427,15 +433,20 @@ private fun WakeupSubPage(
         ThetaCard {
             ThetaSwitchRow(
                 title = "导航栏手势唤醒启用原生震动反馈",
-                subtitle = "调用 ColorOS VibrationHelper 线性马达轻震",
+                subtitle = "唤醒成功后轻震，跟随系统触感反馈开关",
                 checked = settings.sysuiHaptic,
                 onCheckedChange = onSetSysuiHaptic,
                 enabled = !busy && settings.sysuiNavEnabled,
             )
         }
+        val view = LocalView.current
         ThetaPrimaryButton(onClick = onTestWakeup, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-            ThetaText("测试拉起 Theta 快捷唤醒")
+            ThetaText("测试 Theta 唤醒入口")
         }
+        ThetaSecondaryButton(onClick = {
+            view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { ThetaText("测试系统长按触感") }
+        ThetaHintText("以上测试只检查本机入口和系统触感。验证 Hook 请实际长按电源键或导航条，并在诊断页查看 haptic 日志。")
         ThetaHintText("唤醒后打开底部快捷提问还是完整聊天、是否自动开始语音听写，统一由 Theta 内置「设置 → 语音与朗读 → 助手唤醒」控制；本插件只保留各触发源的启用开关，不再重复保存目标界面。")
     }
 }
@@ -457,7 +468,7 @@ private fun SystemGuardsSubPage(
         ThetaCard {
             ThetaSwitchRow(
                 title = "后台虚拟屏系统兼容补丁",
-                subtitle = "在 DisplayManagerService 中为「Theta background」补充信任与触控标志，避免后台自动任务被 ColorOS 拦截；直接修改原配置的 flags，不重建对象、不覆盖 surface",
+                subtitle = "仅为 Theta 后台屏补齐触控与内容隔离标志，保留原配置及宿主的非信任屏回退。",
                 checked = settings.virtualDisplayPatchEnabled,
                 onCheckedChange = onSetVirtualDisplayPatch,
                 enabled = !busy,

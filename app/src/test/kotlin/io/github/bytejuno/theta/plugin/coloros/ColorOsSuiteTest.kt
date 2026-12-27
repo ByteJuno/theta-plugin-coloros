@@ -5,6 +5,7 @@ import io.github.bytejuno.theta.plugin.coloros.hook.ColorDirectPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.PowerKeyHaptic
 import io.github.bytejuno.theta.plugin.coloros.hook.SystemUiAssistantHookPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.VirtualDisplayPatchPolicy
+import io.github.bytejuno.theta.plugin.coloros.hook.WakeupHaptic
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryBridgeClient
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryGetTool
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryQueryEngine
@@ -26,42 +27,75 @@ class ColorOsSuiteTest {
     private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
 
     @Test
-    fun powerKeyHapticUsesPolicyWrapperThenFallsBackToWindowManager() {
+    fun wakeupHapticHonorsSwitchesAndOnlyFallsBackOnFailure() {
+        var requests = 0
+        val request = { requests++; true }
+        assertEquals("plugin-off", WakeupHaptic.dispatch(false, request, request, request))
+        assertEquals("system-off", WakeupHaptic.dispatch(true, { false }, request, request))
+        assertEquals(0, requests)
+        assertEquals("touch-requested", WakeupHaptic.dispatch(true, { true }, request, request))
+        assertEquals(1, requests)
+        assertEquals("native-requested:SecurityException", WakeupHaptic.dispatch(
+            true, { true }, { throw SecurityException() }, request,
+        ))
+        assertEquals(2, requests)
+        assertEquals("failed:no-vibrator", WakeupHaptic.dispatch(true, { true }, { false }) { error("OEM") })
+    }
+
+    @Test
+    fun powerKeyHapticTreatsColorOsWrapperFalseAsSuccessAndNeverVibratesTwice() {
         val wrapperCalls = mutableListOf<Pair<Int, String>>()
         val pwmCalls = mutableListOf<Pair<Int, String>>()
         class Wrapper {
+            // ColorOS 17 PhoneWindowManagerWrapper returns false even though it dispatched the haptic.
             fun performHapticFeedback(effect: Int, reason: String): Boolean {
                 wrapperCalls += effect to reason
-                return true
+                return false
             }
         }
         class PwmWithWrapper {
-            fun getWrapper(): Wrapper = Wrapper()
+            private val mWrapper = Wrapper()
+            fun getWrapper(): Wrapper = mWrapper
+            private fun performHapticFeedback(effect: Int, reason: String) {
+                pwmCalls += effect to reason
+            }
+        }
+        class ThrowingWrapper {
+            fun performHapticFeedback(effect: Int, reason: String): Boolean {
+                throw IllegalStateException("wrapper failed")
+            }
+        }
+        class PwmWithBrokenWrapper {
+            private val mWrapper = ThrowingWrapper()
             fun performHapticFeedback(effect: Int, reason: String) {
                 pwmCalls += effect to reason
             }
         }
         class PwmDirect {
-            fun performHapticFeedback(effect: Int, reason: String) {
+            private fun performHapticFeedback(effect: Int, reason: String) {
                 pwmCalls += effect to reason
             }
         }
-        class PwmDisabled {
-            fun performHapticFeedback(effect: Int, reason: String): Boolean = false
-        }
+        class PwmNothing
 
-        assertTrue(PowerKeyHaptic.invoke(PwmWithWrapper()))
+        val viaWrapper = PowerKeyHaptic.invoke(PwmWithWrapper())
+        assertTrue(viaWrapper, viaWrapper.startsWith("wrapper("))
         assertEquals(1, wrapperCalls.size)
         assertEquals(PowerKeyHaptic.EFFECT_LONG_PRESS, wrapperCalls.single().first)
         assertEquals(PowerKeyHaptic.REASON, wrapperCalls.single().second)
-        assertTrue(pwmCalls.isEmpty())
+        assertTrue("wrapper success must not double-vibrate via pwm", pwmCalls.isEmpty())
 
-        assertTrue(PowerKeyHaptic.invoke(PwmDirect()))
+        val fallback = PowerKeyHaptic.invoke(PwmWithBrokenWrapper())
+        assertTrue(fallback, fallback.startsWith("pwm:"))
         assertEquals(1, pwmCalls.size)
         assertEquals(PowerKeyHaptic.EFFECT_LONG_PRESS, pwmCalls.single().first)
 
-        assertFalse(PowerKeyHaptic.invoke(PwmDisabled()))
-        assertFalse(PowerKeyHaptic.invoke(null))
+        val direct = PowerKeyHaptic.invoke(PwmDirect())
+        assertTrue(direct, direct.startsWith("pwm:"))
+        assertEquals(2, pwmCalls.size)
+
+        assertTrue(PowerKeyHaptic.invoke(PwmNothing()).startsWith("fail["))
+        assertTrue(PowerKeyHaptic.invoke(null).startsWith("fail["))
     }
 
     @Test
@@ -127,22 +161,29 @@ class ColorOsSuiteTest {
 
         var now = 1_000L
         val debouncer = TriggerDebouncer(minIntervalMs = 500L, clock = { now })
-        assertTrue(debouncer.tryAcquire())
+        assertFalse(debouncer.launch { false })
+        assertThrows(IllegalStateException::class.java) { debouncer.launch { error("not launched") } }
+        assertTrue(debouncer.launch { true })
         now = 1_200L
-        assertFalse(debouncer.tryAcquire())
+        assertTrue(debouncer.launch { error("duplicate") })
         now = 1_600L
-        assertTrue(debouncer.tryAcquire())
+        assertFalse(debouncer.launch { false })
+        assertTrue(debouncer.launch { true })
     }
 
     @Test
     fun virtualDisplayPolicyStaysScopedToTheta() {
         assertTrue(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("Theta background"))
         assertFalse(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("ScreenRecorder"))
-        assertTrue(VirtualDisplayPatchPolicy.isAuthorizedCallerPackage(ColorOsSuiteConfig.THETA_PACKAGE))
-        assertTrue(VirtualDisplayPatchPolicy.isAuthorizedCallerPackage("com.android.shell"))
-        assertFalse(VirtualDisplayPatchPolicy.isAuthorizedCallerPackage("com.evil.app"))
+        assertFalse(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("Theta other"))
+        assertTrue(VirtualDisplayPatchPolicy.matchesCaller(12000, ColorOsSuiteConfig.THETA_PACKAGE, 12000))
+        assertTrue(VirtualDisplayPatchPolicy.matchesCaller(2000, "com.android.shell", null))
+        assertFalse(VirtualDisplayPatchPolicy.matchesCaller(12001, ColorOsSuiteConfig.THETA_PACKAGE, 12000))
+        assertFalse(VirtualDisplayPatchPolicy.matchesCaller(12001, "com.android.shell", null))
         val upgraded = VirtualDisplayPatchPolicy.computeUpgradedFlags(0)
-        assertTrue(upgraded and (1 shl 10) != 0) // TRUSTED
+        assertEquals(0, upgraded and (1 shl 10))
+        assertEquals(329, VirtualDisplayPatchPolicy.computeUpgradedFlags(329))
+        assertEquals(1353, VirtualDisplayPatchPolicy.computeUpgradedFlags(1353))
         assertTrue(upgraded and (1 shl 3) != 0)  // OWN_CONTENT_ONLY
     }
 
@@ -151,6 +192,8 @@ class ColorOsSuiteTest {
         val am = SystemUiAssistantHookPolicy.ASSIST_MANAGER
         assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssist"))
         assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssist\$1"))
+        assertFalse(SystemUiAssistantHookPolicy.matches(am, "startAssist\$default"))
+        assertTrue(SystemUiAssistantHookPolicy.matches(SystemUiAssistantHookPolicy.OCR_BUSINESS, "onLongPressed"))
         assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssistInternal"))
         assertFalse(SystemUiAssistantHookPolicy.matches(am, "hideAssist"))
         assertFalse(SystemUiAssistantHookPolicy.matches(am, "startAssistLater"))
@@ -167,7 +210,7 @@ class ColorOsSuiteTest {
         assertFalse(BreenoActivityPolicy.shouldIntercept("com.heytap.speechassist.settings.VoiceSettingsActivity", null))
         assertFalse(BreenoActivityPolicy.shouldIntercept("com.heytap.speechassist.privacy.PrivacyAgreementActivity", null))
 
-        assertTrue(ColorDirectPolicy.isScreenCollectTrigger("com.coloros.colordirectservice.CollectInfoActivity", null))
+        assertFalse(ColorDirectPolicy.isScreenCollectTrigger("com.coloros.colordirectservice.CollectInfoActivity", null))
         assertFalse(ColorDirectPolicy.isScreenCollectTrigger("com.coloros.colordirectservice.DirectSettingsActivity", null))
     }
 
@@ -195,7 +238,7 @@ class ColorOsSuiteTest {
         assertTrue(extracted!!.contains("\"memory_id\":\"m1\""))
 
         val searchClient = ColorOsMemoryBridgeClient { cmd ->
-            assertTrue(cmd.contains(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_METHOD))
+            assertTrue(cmd.contains(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_ENCODED))
             true to sampleStdout
         }
         val searchTool = ColorOsMemorySearchTool(searchClient)
