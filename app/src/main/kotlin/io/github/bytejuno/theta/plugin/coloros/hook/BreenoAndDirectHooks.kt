@@ -285,27 +285,25 @@ internal object SystemUiNavAssistHook {
         }
         val bundle = args.firstOrNull { it is Bundle } as? Bundle
         val initialText = bundle?.getString(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-        if (cfg.sysuiHaptic) {
-            triggerOplusNavVibration(context, env.classLoader)
-        }
         val launched = ColorOsSuiteConfig.launchWakeup(env, context, initialText = initialText)
         if (launched) {
-            env.logDiagnostic("SystemUI[assist] launched Theta")
+            val haptic = WakeupHaptic.request(context, cfg.sysuiHaptic) {
+                triggerOplusNavVibration(context, env.classLoader)
+            }
+            env.logDiagnostic("SystemUI[assist] launched Theta haptic=$haptic")
             call.returnEarly(null)
         }
     }
 
-    private fun triggerOplusNavVibration(context: Context, loader: ClassLoader?) {
-        runCatching {
-            val clazz = Class.forName(OPLUS_VIBRATION_HELPER, false, loader ?: context.classLoader)
-            val instance = clazz.methods.firstOrNull {
-                it.name == "getInstance" && it.parameterCount == 1
-            }?.invoke(null, context) ?: return
-            val vibrate = clazz.methods.firstOrNull {
-                it.name == "vibrateCustomized" && it.parameterCount in 1..2
-            } ?: return
-            if (vibrate.parameterCount == 1) vibrate.invoke(instance, 0)
+    private fun triggerOplusNavVibration(context: Context, loader: ClassLoader?): Boolean {
+        val clazz = Class.forName(OPLUS_VIBRATION_HELPER, false, loader ?: context.classLoader)
+        val instance = clazz.getMethod("getInstance", Context::class.java).invoke(null, context) ?: return false
+        val vibrate = clazz.methods.firstOrNull {
+            it.name == "vibrateCustomized" && (it.parameterTypes.contentEquals(arrayOf(Integer.TYPE)) ||
+                it.parameterTypes.contentEquals(arrayOf(Integer.TYPE, java.lang.Boolean.TYPE)))
+        } ?: return false
+        val result = if (vibrate.parameterCount == 1) vibrate.invoke(instance, 0)
             else vibrate.invoke(instance, 0, true)
-        }
+        return result != false
     }
 }

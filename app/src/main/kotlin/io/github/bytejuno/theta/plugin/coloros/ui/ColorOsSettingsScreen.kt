@@ -427,7 +427,7 @@ private fun WakeupSubPage(
         ThetaCard {
             ThetaSwitchRow(
                 title = "导航栏手势唤醒启用原生震动反馈",
-                subtitle = "调用 ColorOS VibrationHelper 线性马达轻震",
+                subtitle = "唤醒成功后轻震，跟随系统触感反馈开关",
                 checked = settings.sysuiHaptic,
                 onCheckedChange = onSetSysuiHaptic,
                 enabled = !busy && settings.sysuiNavEnabled,

@@ -5,6 +5,7 @@ import io.github.bytejuno.theta.plugin.coloros.hook.ColorDirectPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.PowerKeyHaptic
 import io.github.bytejuno.theta.plugin.coloros.hook.SystemUiAssistantHookPolicy
 import io.github.bytejuno.theta.plugin.coloros.hook.VirtualDisplayPatchPolicy
+import io.github.bytejuno.theta.plugin.coloros.hook.WakeupHaptic
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryBridgeClient
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryGetTool
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryQueryEngine
@@ -24,6 +25,22 @@ import java.nio.file.Files
 class ColorOsSuiteTest {
     private val env = ToolEnv("run-1", "session-1", "call-1", false, { _, _ -> })
     private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+
+    @Test
+    fun wakeupHapticHonorsSwitchesAndOnlyFallsBackOnFailure() {
+        var requests = 0
+        val request = { requests++; true }
+        assertEquals("plugin-off", WakeupHaptic.dispatch(false, request, request, request))
+        assertEquals("system-off", WakeupHaptic.dispatch(true, { false }, request, request))
+        assertEquals(0, requests)
+        assertEquals("touch-requested", WakeupHaptic.dispatch(true, { true }, request, request))
+        assertEquals(1, requests)
+        assertEquals("native-requested:SecurityException", WakeupHaptic.dispatch(
+            true, { true }, { throw SecurityException() }, request,
+        ))
+        assertEquals(2, requests)
+        assertEquals("failed:no-vibrator", WakeupHaptic.dispatch(true, { true }, { false }) { error("OEM") })
+    }
 
     @Test
     fun powerKeyHapticUsesPolicyWrapperThenFallsBackToWindowManager() {

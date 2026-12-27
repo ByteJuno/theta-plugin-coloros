@@ -131,8 +131,8 @@ internal object HookReflect {
  * Only the Breeno assist message (`what == 0x3f3`) is ever intercepted; all other handler messages
  * pass through untouched. Wake destination/auto-voice are decided by Theta's built-in
  * 「助手唤醒」 settings — this hook only decides whether the power key wakes Theta at all.
- * Haptic feedback is issued through the real PhoneWindowManager (`mBase`) so it follows the
- * system haptic-feedback switch. If the dedicated Theta Power plugin has an active mode, this hook
+ * Touch feedback falls back to the real PhoneWindowManager (`mBase`).
+ * If the dedicated Theta Power plugin has an active mode, this hook
  * automatically stands down so the power key is never handled twice.
  */
 internal object PowerKeyWakeupHook {
@@ -168,7 +168,7 @@ internal object PowerKeyWakeupHook {
             }
             val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
             if (launched) {
-                val haptic = PowerKeyHaptic.invoke(pwm)
+                val haptic = WakeupHaptic.request(ctx) { PowerKeyHaptic.invoke(pwm) }
                 env.logDiagnostic("PowerKey[handler msg=0x${msg.what.toString(16)}] launched Theta haptic=$haptic")
                 call.returnEarly(null)
             } else {
@@ -196,7 +196,7 @@ internal object PowerKeyWakeupHook {
             val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
             if (launched) {
                 HookReflect.setBooleanField(host, "mSpeechLongPressHandled", true)
-                val haptic = PowerKeyHaptic.invoke(pwm)
+                val haptic = WakeupHaptic.request(ctx) { PowerKeyHaptic.invoke(pwm) }
                 env.logDiagnostic("PowerKey[startSpeech] launched Theta haptic=$haptic")
                 call.returnEarly(null)
             } else {
