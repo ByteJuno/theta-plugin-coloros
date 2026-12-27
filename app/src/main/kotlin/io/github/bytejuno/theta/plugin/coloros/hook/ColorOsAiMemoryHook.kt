@@ -39,7 +39,8 @@ internal object ColorOsAiMemoryHook {
             // DataShareProvider.call may be (String method, String arg, Bundle extras) or
             // (String authority, String method, String arg, Bundle extras) on API 29+.
             val (method, extras) = extractCallMethodAndExtras(call.args) ?: return@beforeOverloadsOrSingle
-            if (method != ColorOsSuiteConfig.AI_MEMORY_BRIDGE_METHOD) return@beforeOverloadsOrSingle
+            if (method != ColorOsSuiteConfig.AI_MEMORY_BRIDGE_METHOD &&
+                method != ColorOsSuiteConfig.AI_MEMORY_BRIDGE_ENCODED) return@beforeOverloadsOrSingle
 
             val provider = call.thisObject as? ContentProvider
             val ctx = provider?.context ?: (env.appContext as? Context)
@@ -64,7 +65,7 @@ internal object ColorOsAiMemoryHook {
             val json = runCatching {
                 val op = extras?.getString(ColorOsSuiteConfig.AI_MEMORY_ARG_OP).orEmpty()
                 val payload = extras?.getString(ColorOsSuiteConfig.AI_MEMORY_ARG_PAYLOAD).orEmpty()
-                val args = if (payload.length in 2..8192) runCatching { JSONObject(payload) }.getOrNull() else null
+                val args = decodePayload(payload)
                 if (args == null || !ColorOsMemoryQueryEngine.validRequest(op, args)) {
                     errorJson("INVALID_ARGUMENT", "Invalid memory request.")
                 } else {
@@ -76,6 +77,14 @@ internal object ColorOsAiMemoryHook {
         env.logDiagnostic("ColorOsAiMemoryHook installed=$count")
         return count
     }
+
+    internal fun decodePayload(payload: String): JSONObject? = runCatching {
+        if (payload.length !in 2..8192) return null
+        val json = if (payload.startsWith("b64.")) {
+            java.util.Base64.getUrlDecoder().decode(payload.drop(4)).decodeToString(throwOnInvalidSequence = true)
+        } else payload // allow an older host client during upgrade
+        JSONObject(json)
+    }.getOrNull()
 
     private fun extractCallMethodAndExtras(args: Array<Any?>): Pair<String, Bundle?>? {
         return when (args.size) {

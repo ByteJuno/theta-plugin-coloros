@@ -13,6 +13,17 @@ import java.io.File
 import java.lang.reflect.Proxy
 
 class MemoryQueryTest {
+    @Test fun contentCommandRoundTripsPunctuationAndUnicode() {
+        val query = "闪记: a'b\n{50%}"
+        val payload = JSONObject().put("query", query).toString()
+        val cmd = ColorOsMemoryBridgeClient.buildContentCallCommand(Engine.OP_SEARCH_MEMORIES, payload)
+        assertFalse(cmd.contains("闪记"))
+        val encoded = cmd.substringAfter("payload:s:").substringBefore("'")
+        assertEquals(query, ColorOsAiMemoryHook.decodePayload(encoded)!!.getString("query"))
+        assertEquals(query, ColorOsAiMemoryHook.decodePayload(payload)!!.getString("query"))
+        assertNull(ColorOsAiMemoryHook.decodePayload("b64.!!"))
+    }
+
     private fun names(vararg rows: String): Cursor {
         var pos = -1
         return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Cursor::class.java)) { _, method, _ ->

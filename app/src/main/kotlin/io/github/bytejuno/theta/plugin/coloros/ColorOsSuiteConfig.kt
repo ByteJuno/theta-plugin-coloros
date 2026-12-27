@@ -56,6 +56,7 @@ object ColorOsSuiteConfig {
     const val AI_MEMORY_PROVIDER_AUTHORITY = "com.oplus.aimemory.provider.DataShareProvider"
     const val AI_MEMORY_PROVIDER_URI = "content://$AI_MEMORY_PROVIDER_AUTHORITY"
     const val AI_MEMORY_BRIDGE_METHOD = "io.github.bytejuno.theta.coloros.memory.v1"
+    const val AI_MEMORY_BRIDGE_ENCODED = "io.github.bytejuno.theta.coloros.memory.v2"
     const val AI_MEMORY_RESULT_KEY = "theta_coloros_memory_json"
     const val AI_MEMORY_ARG_OP = "op"
     const val AI_MEMORY_ARG_PAYLOAD = "payload"

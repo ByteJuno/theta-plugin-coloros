@@ -49,9 +49,12 @@ internal class ColorOsMemoryBridgeClient(
     companion object {
         fun buildContentCallCommand(operation: String, payloadJson: String): String {
             val uri = ColorOsSuiteConfig.shellQuote(ColorOsSuiteConfig.AI_MEMORY_PROVIDER_URI)
-            val method = ColorOsSuiteConfig.shellQuote(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_METHOD)
+            // A v1 provider would interpret a non-JSON payload as an empty filter.
+            val method = ColorOsSuiteConfig.shellQuote(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_ENCODED)
             val opArg = ColorOsSuiteConfig.shellQuote("${ColorOsSuiteConfig.AI_MEMORY_ARG_OP}:s:$operation")
-            val payloadArg = ColorOsSuiteConfig.shellQuote("${ColorOsSuiteConfig.AI_MEMORY_ARG_PAYLOAD}:s:$payloadJson")
+            // Avoid passing JSON delimiters, newlines and user text through `content`'s typed extras parser.
+            val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.toByteArray())
+            val payloadArg = ColorOsSuiteConfig.shellQuote("${ColorOsSuiteConfig.AI_MEMORY_ARG_PAYLOAD}:s:b64.$encoded")
             return "content call --uri $uri --method $method --extra $opArg --extra $payloadArg"
         }
 

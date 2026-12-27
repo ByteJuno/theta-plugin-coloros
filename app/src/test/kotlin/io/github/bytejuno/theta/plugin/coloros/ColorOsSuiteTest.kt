@@ -238,7 +238,7 @@ class ColorOsSuiteTest {
         assertTrue(extracted!!.contains("\"memory_id\":\"m1\""))
 
         val searchClient = ColorOsMemoryBridgeClient { cmd ->
-            assertTrue(cmd.contains(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_METHOD))
+            assertTrue(cmd.contains(ColorOsSuiteConfig.AI_MEMORY_BRIDGE_ENCODED))
             true to sampleStdout
         }
         val searchTool = ColorOsMemorySearchTool(searchClient)

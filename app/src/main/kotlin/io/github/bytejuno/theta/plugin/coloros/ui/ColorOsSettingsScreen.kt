@@ -258,10 +258,12 @@ internal fun ColorOsSettingsScreen(
                                     "连接成功！最近读取到 ${arr?.size ?: 0} 条 ColorOS 闪记记录。"
                                 }
                             },
-                            onFailure = { "连接失败：${it.message ?: it.javaClass.simpleName}" },
+                            onFailure = { "连接失败，请核对闪记作用域，升级插件后重启闪记进程。" },
                         )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (error: Exception) {
+                        memoryProbeResult = "闪记探测失败：${error.javaClass.simpleName}"
                     } finally {
                         busy = false
                     }
