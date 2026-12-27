@@ -7,7 +7,6 @@ import android.content.Intent
 import android.provider.Settings
 import io.github.bytejuno.thetacore.sdk.HookEnvironment
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Shared constants, Settings.Secure keys, and pure policy models for the ColorOS Deep Integration Suite.
@@ -18,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object ColorOsSuiteConfig {
     const val PLUGIN_ID = "io.github.bytejuno.theta.plugin.coloros"
-    const val PLUGIN_VERSION = "1.1.4"
+    const val PLUGIN_VERSION = "1.1.5"
 
     const val THETA_PACKAGE = "io.github.bytejuno.thetacore"
     const val THETA_MAIN_ACTIVITY = "io.github.bytejuno.thetacore.MainActivity"
@@ -136,7 +135,7 @@ object ColorOsSuiteConfig {
         initialText: String? = null,
         autoSend: Boolean = false,
     ): Boolean {
-        if (env.launchThetaWakeup(context, initialText, autoSend)) return true
+        if (runCatching { env.launchThetaWakeup(context, initialText, autoSend) }.getOrDefault(false)) return true
         return startExplicitActivity(context, THETA_ASSIST_ACTIVITY, Intent.ACTION_ASSIST, initialText, autoSend)
     }
 
@@ -176,16 +175,26 @@ data class ColorOsSuiteSettings(
 /** Thread-safe trigger debouncer preventing duplicate system signals from double-launching Theta. */
 class TriggerDebouncer(
     private val minIntervalMs: Long = 750L,
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
-    private val lastTriggerMs = AtomicLong(0L)
+    private var lastSuccess: Long? = null
+    private var launching = false
 
-    fun tryAcquire(): Boolean {
-        val now = clock()
-        while (true) {
-            val prev = lastTriggerMs.get()
-            if (prev != 0L && now - prev < minIntervalMs) return false
-            if (lastTriggerMs.compareAndSet(prev, now)) return true
+    /** Do not hold the monitor over a Binder call. Only successful launches start the cooldown. */
+    fun launch(start: () -> Boolean): Boolean {
+        synchronized(this) {
+            if (launching || lastSuccess?.let { clock() - it in 0L until minIntervalMs } == true) return true
+            launching = true
+        }
+        var success = false
+        try {
+            success = start()
+            return success
+        } finally {
+            synchronized(this) {
+                launching = false
+                if (success) lastSuccess = clock()
+            }
         }
     }
 }

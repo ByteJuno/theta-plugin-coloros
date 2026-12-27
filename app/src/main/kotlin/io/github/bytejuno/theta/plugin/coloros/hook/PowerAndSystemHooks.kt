@@ -82,7 +82,10 @@ internal object HookReflect {
             val value = findFieldValue(host, name) ?: continue
             if (value.javaClass.name == PHONE_WINDOW_MANAGER_CLASS) return value
         }
-        return null
+        val field = generateSequence<Class<*>>(host.javaClass) { it.superclass }
+            .flatMap { it.declaredFields.asSequence() }
+            .firstOrNull { it.type.name == PHONE_WINDOW_MANAGER_CLASS } ?: return null
+        return runCatching { field.isAccessible = true; field.get(host) }.getOrNull()
     }
 
     /** Prefer the hooked policy holder's own context; fall back to system context. */
@@ -109,20 +112,7 @@ internal object HookReflect {
         }.getOrDefault(0)
     }
 
-    fun afterOverloadsOrSingle(
-        env: HookEnvironment,
-        className: String,
-        methodName: String,
-        fallbackParams: List<String> = emptyList(),
-        callback: HookMethodCallback,
-    ): Int {
-        val multi = runCatching { env.afterAllMethods(className, methodName, callback) }.getOrNull()
-        if (multi != null && multi > 0) return multi
-        return runCatching {
-            env.afterMethod(className, methodName, fallbackParams, callback)
-            1
-        }.getOrDefault(0)
-    }
+
 }
 
 /**
@@ -161,51 +151,40 @@ internal object PowerKeyWakeupHook {
             if (!ColorOsSuiteConfig.readFromResolver(resolver).powerEnabled) return@beforeOverloadsOrSingle
             if (ColorOsSuiteConfig.isThetaPowerPluginActive(resolver)) return@beforeOverloadsOrSingle
 
-            if (!debouncer.tryAcquire()) {
-                // Duplicate assist message from the same physical long press inside the debounce window.
-                call.returnEarly(null)
-                return@beforeOverloadsOrSingle
-            }
-            val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
-            if (launched) {
-                val haptic = PowerKeyHaptic.request(ctx, pwm)
-                env.logDiagnostic("PowerKey[handler msg=0x${msg.what.toString(16)}] launched Theta haptic=$haptic")
-                call.returnEarly(null)
-            } else {
-                env.logDiagnostic("PowerKey[handler] launch failed; leaving system handler untouched")
-            }
+            if (handlePower(env, ctx, pwm, "handler")) call.returnEarly(null)
         }
 
-        count += HookReflect.beforeOverloadsOrSingle(
-            env = env,
-            className = PWM_EXT,
-            methodName = "startSpeech",
-            fallbackParams = listOf("int", "int", "long"),
-        ) { call ->
-            val host = call.thisObject
-            val pwm = HookReflect.findPhoneWindowManager(host)
-            val ctx = HookReflect.findContext(host, pwm) ?: return@beforeOverloadsOrSingle
-            val resolver = ctx.contentResolver
-            if (!ColorOsSuiteConfig.readFromResolver(resolver).powerEnabled) return@beforeOverloadsOrSingle
-            if (ColorOsSuiteConfig.isThetaPowerPluginActive(resolver)) return@beforeOverloadsOrSingle
-
-            if (!debouncer.tryAcquire()) {
-                call.returnEarly(null)
-                return@beforeOverloadsOrSingle
-            }
-            val launched = ColorOsSuiteConfig.launchWakeup(env, ctx)
-            if (launched) {
-                HookReflect.setBooleanField(host, "mSpeechLongPressHandled", true)
-                val haptic = PowerKeyHaptic.request(ctx, pwm)
-                env.logDiagnostic("PowerKey[startSpeech] launched Theta haptic=$haptic")
-                call.returnEarly(null)
-            } else {
-                env.logDiagnostic("PowerKey[startSpeech] launch failed; leaving system handler untouched")
-            }
+        // Older firmware may have only startSpeech. Do not intercept both stages of one press.
+        if (count == 0) {
+            count += runCatching {
+                env.beforeMethod(PWM_EXT, "startSpeech", listOf("int", "int", "long")) { call ->
+                    val host = call.thisObject
+                    if (HookReflect.findFieldValue(host, "mSpeechLongPressHandled") == true) return@beforeMethod
+                    val pwm = HookReflect.findPhoneWindowManager(host)
+                    val ctx = HookReflect.findContext(host, pwm) ?: return@beforeMethod
+                    if (!ColorOsSuiteConfig.readFromResolver(ctx.contentResolver).powerEnabled ||
+                        ColorOsSuiteConfig.isThetaPowerPluginActive(ctx.contentResolver)) return@beforeMethod
+                    if (handlePower(env, ctx, pwm, "startSpeech")) {
+                        HookReflect.setBooleanField(host, "mSpeechLongPressHandled", true)
+                        call.returnEarly(null)
+                    }
+                }
+                1
+            }.getOrDefault(0)
         }
 
         env.logDiagnostic("PowerKeyWakeupHook installed=$count")
         return count
+    }
+
+    private fun handlePower(env: HookEnvironment, context: Context, pwm: Any?, source: String) = debouncer.launch {
+        if (!ColorOsSuiteConfig.launchWakeup(env, context)) {
+            env.logDiagnostic("PowerKey[$source] launch failed; using original handler")
+            return@launch false
+        }
+        val haptic = PowerKeyHaptic.request(context, pwm)
+        env.logDiagnostic("PowerKey[$source] launched Theta haptic=$haptic")
+        true
     }
 }
 
@@ -226,7 +205,7 @@ internal object PowerKeyWakeupHook {
  */
 internal object PowerKeyHaptic {
     const val EFFECT_LONG_PRESS = 0
-    const val REASON = "Theta - Power Assist"
+    const val REASON = "Speech - Long Press"
 
     fun request(context: Context, pwm: Any?): String {
         var detail = ""
@@ -357,112 +336,45 @@ internal object PowerKeyHaptic {
  * display ("Theta background").
  */
 internal object VirtualDisplayPatchPolicy {
-    private const val DISPLAY_FLAG_PUBLIC = 1 shl 0
-    private const val DISPLAY_FLAG_OWN_CONTENT_ONLY = 1 shl 3
-    private const val DISPLAY_FLAG_TRUSTED = 1 shl 10
-    private const val DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
-    private const val DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
+    private const val OWN_CONTENT_ONLY = 1 shl 3
+    private const val SUPPORTS_TOUCH = 1 shl 6
+    private const val DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
 
-    fun isThetaVirtualDisplayName(name: String?): Boolean =
-        name != null && name.startsWith("Theta", ignoreCase = true)
+    fun isThetaVirtualDisplayName(name: String?) = name == "Theta background"
 
-    fun isAuthorizedCallerPackage(pkg: String?): Boolean =
-        pkg == ColorOsSuiteConfig.THETA_PACKAGE || pkg == "com.android.shell"
-
-    fun computeUpgradedFlags(currentFlags: Int): Int =
-        currentFlags or
-            DISPLAY_FLAG_PUBLIC or
-            DISPLAY_FLAG_OWN_CONTENT_ONLY or
-            DISPLAY_FLAG_SUPPORTS_TOUCH or
-            DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
-            DISPLAY_FLAG_TRUSTED
-}
-
-/**
- * ColorOS DisplayManagerService compatibility patch for Theta's background virtual display.
- *
- * Flags are patched in place on the original [VirtualDisplayConfig] so name, surface, uniqueId,
- * systemDecorations and every other field survive untouched. Only if the in-place field update
- * fails do we fall back to rebuilding the config. The permission bypass is scoped strictly to the
- * createVirtualDisplay call on the current thread and is always cleared afterwards.
- */
-@android.annotation.SuppressLint("NewApi", "WrongConstant")
-internal object VirtualDisplayPatchHook {
-    private const val DMS_CLASS = "com.android.server.display.DisplayManagerService"
-    private const val DMS_BINDER = "com.android.server.display.DisplayManagerService\$BinderService"
-
-    private val inThetaCreate = ThreadLocal<Boolean>()
-
-    fun install(env: HookEnvironment): Int {
-        var count = 0
-
-        count += HookReflect.beforeOverloadsOrSingle(
-            env = env,
-            className = DMS_BINDER,
-            methodName = "createVirtualDisplay",
-        ) { call ->
-            inThetaCreate.set(false)
-            val ctx = HookReflect.findSystemContext()
-            if (!ColorOsSuiteConfig.readFromResolver(ctx?.contentResolver).virtualDisplayPatchEnabled) {
-                return@beforeOverloadsOrSingle
-            }
-            val configIdx = call.args.indexOfFirst { it is VirtualDisplayConfig }
-            if (configIdx < 0) return@beforeOverloadsOrSingle
-            val cfg = call.args[configIdx] as VirtualDisplayConfig
-            val callerPkg = call.args.filterIsInstance<String>().firstOrNull()
-            val uid = Binder.getCallingUid()
-            val allowedCaller = uid == 0 || uid == 2000 || VirtualDisplayPatchPolicy.isAuthorizedCallerPackage(callerPkg)
-            if (!allowedCaller || !VirtualDisplayPatchPolicy.isThetaVirtualDisplayName(cfg.name)) {
-                return@beforeOverloadsOrSingle
-            }
-            val nextFlags = VirtualDisplayPatchPolicy.computeUpgradedFlags(cfg.flags)
-            if (nextFlags == cfg.flags) return@beforeOverloadsOrSingle
-
-            val patchedInPlace = HookReflect.setIntField(cfg, "mFlags", nextFlags) ||
-                HookReflect.setIntField(cfg, "flags", nextFlags)
-            if (patchedInPlace) {
-                inThetaCreate.set(true)
-                env.logDiagnostic("VirtualDisplay flags patched in place for '${cfg.name}' (uid=$uid)")
-                return@beforeOverloadsOrSingle
-            }
-            val rebuilt = rebuildConfig(cfg, nextFlags)
-            if (rebuilt != null) {
-                call.args[configIdx] = rebuilt
-                inThetaCreate.set(true)
-                env.logDiagnostic("VirtualDisplay config rebuilt for '${cfg.name}' (uid=$uid)")
-            } else {
-                env.logDiagnostic("VirtualDisplay flag patch skipped for '${cfg.name}': unsupported config layout")
-            }
-        }
-
-        count += HookReflect.afterOverloadsOrSingle(
-            env = env,
-            className = DMS_BINDER,
-            methodName = "createVirtualDisplay",
-        ) {
-            inThetaCreate.remove()
-        }
-
-        count += HookReflect.beforeOverloadsOrSingle(
-            env = env,
-            className = DMS_CLASS,
-            methodName = "checkCallingPermission",
-            fallbackParams = listOf("java.lang.String", "java.lang.String"),
-        ) { call ->
-            if (inThetaCreate.get() == true) {
-                call.returnEarly(true)
-            }
-        }
-
-        env.logDiagnostic("VirtualDisplayPatchHook installed=$count")
-        return count
+    fun matchesCaller(uid: Int, pkg: String?, thetaUid: Int?): Boolean = when (uid) {
+        0, 2000 -> pkg == "com.android.shell" || pkg == ColorOsSuiteConfig.THETA_PACKAGE
+        else -> pkg == ColorOsSuiteConfig.THETA_PACKAGE && uid == thetaUid
     }
 
-    @android.annotation.SuppressLint("WrongConstant")
-    private fun rebuildConfig(original: VirtualDisplayConfig, nextFlags: Int): VirtualDisplayConfig? = runCatching {
-        val builder = VirtualDisplayConfig.Builder(original.name, original.width, original.height, original.densityDpi)
-            .setFlags(nextFlags)
-        original.surface?.let { builder.setSurface(it) }
-        builder.build()
-    }.getOrNull()
+    // Never re-add TRUSTED after Theta retries an OS permission rejection.
+    fun computeUpgradedFlags(currentFlags: Int): Int =
+        currentFlags or OWN_CONTENT_ONLY or SUPPORTS_TOUCH or DESTROY_CONTENT_ON_REMOVAL
+}
+
+/** No thread flags or permission hooks: an exception in the original call must leave no state. */
+internal object VirtualDisplayPatchHook {
+    private const val DMS_BINDER = "com.android.server.display.DisplayManagerService\$BinderService"
+
+    fun install(env: HookEnvironment): Int = HookReflect.beforeOverloadsOrSingle(
+        env = env, className = DMS_BINDER, methodName = "createVirtualDisplay",
+    ) { call ->
+        val cfg = call.args.firstOrNull { it is VirtualDisplayConfig } as? VirtualDisplayConfig
+            ?: return@beforeOverloadsOrSingle
+        if (!VirtualDisplayPatchPolicy.isThetaVirtualDisplayName(cfg.name)) return@beforeOverloadsOrSingle
+        val context = HookReflect.findSystemContext() ?: return@beforeOverloadsOrSingle
+        val uid = Binder.getCallingUid()
+        val pkg = call.args.filterIsInstance<String>().firstOrNull()
+        val thetaUid = if (pkg == ColorOsSuiteConfig.THETA_PACKAGE) runCatching {
+            context.packageManager.getApplicationInfo(ColorOsSuiteConfig.THETA_PACKAGE, 0).uid
+        }.getOrNull() else null
+        if (!VirtualDisplayPatchPolicy.matchesCaller(uid, pkg, thetaUid)) return@beforeOverloadsOrSingle
+        if (!ColorOsSuiteConfig.readFromResolver(context.contentResolver).virtualDisplayPatchEnabled) {
+            return@beforeOverloadsOrSingle
+        }
+        val flags = VirtualDisplayPatchPolicy.computeUpgradedFlags(cfg.flags)
+        if (flags == cfg.flags) return@beforeOverloadsOrSingle
+        val patched = HookReflect.setIntField(cfg, "mFlags", flags) || HookReflect.setIntField(cfg, "flags", flags)
+        env.logDiagnostic("VirtualDisplay in-place patch=$patched")
+    }
 }

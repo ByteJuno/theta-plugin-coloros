@@ -161,22 +161,29 @@ class ColorOsSuiteTest {
 
         var now = 1_000L
         val debouncer = TriggerDebouncer(minIntervalMs = 500L, clock = { now })
-        assertTrue(debouncer.tryAcquire())
+        assertFalse(debouncer.launch { false })
+        assertThrows(IllegalStateException::class.java) { debouncer.launch { error("not launched") } }
+        assertTrue(debouncer.launch { true })
         now = 1_200L
-        assertFalse(debouncer.tryAcquire())
+        assertTrue(debouncer.launch { error("duplicate") })
         now = 1_600L
-        assertTrue(debouncer.tryAcquire())
+        assertFalse(debouncer.launch { false })
+        assertTrue(debouncer.launch { true })
     }
 
     @Test
     fun virtualDisplayPolicyStaysScopedToTheta() {
         assertTrue(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("Theta background"))
         assertFalse(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("ScreenRecorder"))
-        assertTrue(VirtualDisplayPatchPolicy.isAuthorizedCallerPackage(ColorOsSuiteConfig.THETA_PACKAGE))
-        assertTrue(VirtualDisplayPatchPolicy.isAuthorizedCallerPackage("com.android.shell"))
-        assertFalse(VirtualDisplayPatchPolicy.isAuthorizedCallerPackage("com.evil.app"))
+        assertFalse(VirtualDisplayPatchPolicy.isThetaVirtualDisplayName("Theta other"))
+        assertTrue(VirtualDisplayPatchPolicy.matchesCaller(12000, ColorOsSuiteConfig.THETA_PACKAGE, 12000))
+        assertTrue(VirtualDisplayPatchPolicy.matchesCaller(2000, "com.android.shell", null))
+        assertFalse(VirtualDisplayPatchPolicy.matchesCaller(12001, ColorOsSuiteConfig.THETA_PACKAGE, 12000))
+        assertFalse(VirtualDisplayPatchPolicy.matchesCaller(12001, "com.android.shell", null))
         val upgraded = VirtualDisplayPatchPolicy.computeUpgradedFlags(0)
-        assertTrue(upgraded and (1 shl 10) != 0) // TRUSTED
+        assertEquals(0, upgraded and (1 shl 10))
+        assertEquals(329, VirtualDisplayPatchPolicy.computeUpgradedFlags(329))
+        assertEquals(1353, VirtualDisplayPatchPolicy.computeUpgradedFlags(1353))
         assertTrue(upgraded and (1 shl 3) != 0)  // OWN_CONTENT_ONLY
     }
 
@@ -185,6 +192,8 @@ class ColorOsSuiteTest {
         val am = SystemUiAssistantHookPolicy.ASSIST_MANAGER
         assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssist"))
         assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssist\$1"))
+        assertFalse(SystemUiAssistantHookPolicy.matches(am, "startAssist\$default"))
+        assertTrue(SystemUiAssistantHookPolicy.matches(SystemUiAssistantHookPolicy.OCR_BUSINESS, "onLongPressed"))
         assertTrue(SystemUiAssistantHookPolicy.matches(am, "startAssistInternal"))
         assertFalse(SystemUiAssistantHookPolicy.matches(am, "hideAssist"))
         assertFalse(SystemUiAssistantHookPolicy.matches(am, "startAssistLater"))
@@ -201,7 +210,7 @@ class ColorOsSuiteTest {
         assertFalse(BreenoActivityPolicy.shouldIntercept("com.heytap.speechassist.settings.VoiceSettingsActivity", null))
         assertFalse(BreenoActivityPolicy.shouldIntercept("com.heytap.speechassist.privacy.PrivacyAgreementActivity", null))
 
-        assertTrue(ColorDirectPolicy.isScreenCollectTrigger("com.coloros.colordirectservice.CollectInfoActivity", null))
+        assertFalse(ColorDirectPolicy.isScreenCollectTrigger("com.coloros.colordirectservice.CollectInfoActivity", null))
         assertFalse(ColorDirectPolicy.isScreenCollectTrigger("com.coloros.colordirectservice.DirectSettingsActivity", null))
     }
 
