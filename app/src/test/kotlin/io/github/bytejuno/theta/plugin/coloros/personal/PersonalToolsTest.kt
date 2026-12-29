@@ -176,6 +176,79 @@ class PersonalToolsTest {
         }
     }
 
+    @Test fun pageSortAndOffsetAreBoundedAndStable() = runBlocking {
+        access.toggle(PersonalAccess.BILLS, true)
+        var sql = ""
+        val tool = PersonalSearch(access) {
+            reads++
+            sql = it.sql()
+            List(it.limit + 1) { sample }
+        }
+        val page = tool.call(bills(""","sort":"oldest","offset":11,"limit":30"""), env()).structured!!.jsonObject
+        assertTrue(sql.endsWith("ORDER BY transactionTimeCom ASC, docID ASC LIMIT 31 OFFSET 11"))
+        assertEquals(JsonPrimitive(41), page["next_offset"])
+        assertEquals(30, page["records"]!!.jsonArray.size)
+        val end = tool.call(bills(""","offset":10000"""), env()).structured!!.jsonObject
+        assertTrue(sql.endsWith("ORDER BY transactionTimeCom DESC, docID DESC LIMIT 11 OFFSET 10000"))
+        assertEquals(JsonPrimitive(true), end["offset_limit_reached"])
+        assertFalse("next_offset" in end)
+        for (bad in listOf(""","offset":-1""", ""","offset":10001""", ""","offset":4294967296""",
+            ""","limit":31""", ""","sort":"desc"""", ""","offset":"1"""", ""","sort":null""",
+            ""","summary":true,"sort":"oldest"""", ""","summary":true,"offset":1""", ""","summary":true,"limit":2""")) {
+            assertTrue(tool.call(bills(bad), env()).isError)
+        }
+        assertEquals(2, reads)
+    }
+
+    @Test fun referenceReadRequiresCurrentGrantAndMatchingRecord() = runBlocking {
+        val row = json("""{"id":123,"time_ms":8,"merchant":"test"}""")
+        access.toggle(PersonalAccess.BILLS, true)
+        var sql = ""
+        var rows = listOf(row)
+        val tool = PersonalSearch(access) {
+            reads++
+            sql = it.sql()
+            rows
+        }
+        val list = tool.call(bills(), env()).structured!!.jsonObject
+        val ref = list["records"]!!.jsonArray.single().jsonObject["ref"]!!.jsonPrimitive.content
+        assertEquals("dmp1:bills:123:8", ref)
+        assertTrue(sql.contains(",1,160)"))
+        val args = bills(""","ref":"$ref"""")
+        val detail = tool.call(args, env()).structured!!.jsonObject
+        assertFalse("next_offset" in detail)
+        assertTrue(sql.contains("docID=123") && sql.contains("transactionTimeCom=8") && sql.contains(",1,1024)"))
+        assertTrue(sql.contains("recycleTimeCom") && sql.contains("valid=1") && sql.endsWith("LIMIT 2"))
+        assertTrue(tool.call(args, env(true)).isError)
+        access.toggle(PersonalAccess.BILLS, false)
+        assertTrue(tool.call(args, env()).isError)
+        access.toggle(PersonalAccess.BILLS, true)
+        for (bad in listOf("dmp1:trains:123:8", "dmp1:bills:-1:8", "dmp1:bills:123:50", "dmp1:bills:1:8:5",
+            "dmp1:bills:123:08", "dmp1:bills:1 OR 1=1:8", "dmp1:bills:123:999999999999999999999")) {
+            assertTrue(tool.call(bills(""","ref":"$bad""""), env()).isError)
+        }
+        assertTrue(tool.call(bills(""","ref":"$ref","limit":1"""), env()).isError)
+        assertEquals(2, reads)
+        for (mismatch in listOf(emptyList(), listOf(row, row), listOf(json("""{"id":124,"time_ms":8}""")),
+            listOf(json("""{"id":123,"time_ms":9}""")))) {
+            rows = mismatch
+            val result = tool.call(args, env())
+            assertTrue(result.isError)
+            assertNull(result.structured)
+        }
+    }
+
+    @Test fun summaryCoversOneThousandRecordsWithoutPartialPages() = runBlocking {
+        access.toggle(PersonalAccess.BILLS, true)
+        val tool = PersonalSearch(access) {
+            assertTrue(it.sql().endsWith("LIMIT 1001"))
+            List(1000) { sample }
+        }
+        val total = tool.call(bills(""","summary":true"""), env()).structured!!.jsonObject["summary"]!!.jsonObject
+        assertEquals(JsonPrimitive(1000), total["count"])
+        assertEquals(JsonPrimitive("110"), total["expenses"]!!.jsonObject["amount"])
+    }
+
     @Test fun summaryRetainsPrecisionAndSeparatesTransferAndUnknownStatus() {
         val summary = billSummary(listOf(sample, sample, json("""{"amount":"0.10","type":"income"}"""),
             json("""{"amount":"1","type":"expenses","category":"Transfer"}"""),
