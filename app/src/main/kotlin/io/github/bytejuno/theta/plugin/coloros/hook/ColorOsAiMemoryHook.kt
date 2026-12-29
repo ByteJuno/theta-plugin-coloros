@@ -120,6 +120,8 @@ internal object ColorOsAiMemoryHook {
      * rejecting database file symlinks that escape the app's own `databases/` directory.
      */
     internal fun isExpectedDatabaseFile(file: File, databaseDir: File): Boolean = runCatching {
+        // File.getCanonicalFile does not resolve the leaf symlink on every JVM.
+        if (java.nio.file.Files.isSymbolicLink(file.toPath())) return@runCatching false
         val expectedDir = databaseDir.canonicalFile
         val canonical = file.canonicalFile
         canonical.parentFile == expectedDir && canonical.name == file.name
