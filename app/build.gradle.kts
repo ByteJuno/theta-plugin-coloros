@@ -38,6 +38,8 @@ private val sharedModules = listOf(
 abstract class GenerateColorOsManifests : DefaultTask() {
     @get:Input abstract val pluginId: Property<String>
     @get:Input abstract val pluginName: Property<String>
+    @get:Input abstract val pluginSummary: Property<String>
+    @get:Input abstract val pluginLocales: MapProperty<String, Map<String, String>>
     @get:Input abstract val pluginVersion: Property<String>
     @get:Input abstract val pluginVersionCode: Property<Int>
     @get:Input abstract val apiLevel: Property<Int>
@@ -54,6 +56,8 @@ abstract class GenerateColorOsManifests : DefaultTask() {
             "schema" to 1,
             "id" to pluginId.get(),
             "name" to pluginName.get(),
+            "summary" to pluginSummary.get(),
+            "locales" to pluginLocales.get(),
             "version" to pluginVersion.get(),
             "versionCode" to pluginVersionCode.get(),
             "type" to "dex",
@@ -66,6 +70,7 @@ abstract class GenerateColorOsManifests : DefaultTask() {
         )
         outputDir.file("theta-plugin.json").get().asFile.writeText(
             JsonOutput.prettyPrint(JsonOutput.toJson(pluginManifest)) + "\n",
+            Charsets.UTF_8,
         )
 
         val targets = hookTargets.get()
@@ -80,6 +85,7 @@ abstract class GenerateColorOsManifests : DefaultTask() {
         )
         outputDir.file("theta-hook.json").get().asFile.writeText(
             JsonOutput.prettyPrint(JsonOutput.toJson(hookManifest)) + "\n",
+            Charsets.UTF_8,
         )
     }
 }
@@ -145,7 +151,22 @@ androidComponents {
         val taskName = "generate${variant.name.replaceFirstChar(Char::uppercase)}ColorOsManifests"
         val task = tasks.register<GenerateColorOsManifests>(taskName) {
             pluginId.set("io.github.bytejuno.theta.plugin.coloros")
-            pluginName.set("ColorOS 深度集成套件")
+            pluginName.set("ColorOS Deep Integration Suite")
+            pluginSummary.set(
+                "Unified ColorOS deep-hook and AI Memory plugin: power-key wakeup, Breeno & Direct capture, SystemUI navigation assist, background Virtual Display patch, and read-only AI Memory & personal tools.",
+            )
+            pluginLocales.set(
+                linkedMapOf(
+                    "zh" to linkedMapOf(
+                        "name" to "ColorOS 深度集成套件",
+                        "summary" to "ColorOS 深度 Hook 与 AI 闪记集成插件：支持电源键唤醒、小布与识屏直达、系统导航辅助、后台虚拟屏补丁，以及 AI 闪记与便签闹钟只读工具。",
+                    ),
+                    "en" to linkedMapOf(
+                        "name" to "ColorOS Deep Integration Suite",
+                        "summary" to "Unified ColorOS deep-hook and AI Memory plugin: power-key wakeup, Breeno & Direct capture, SystemUI navigation assist, background Virtual Display patch, and read-only AI Memory & personal tools.",
+                    ),
+                ),
+            )
             pluginVersion.set(output.versionName.map { requireNotNull(it) })
             pluginVersionCode.set(output.versionCode.map { requireNotNull(it) })
             apiLevel.set(2)
