@@ -3,6 +3,7 @@ package io.github.bytejuno.theta.plugin.coloros.hook
 import android.content.Context
 import android.hardware.display.VirtualDisplayConfig
 import android.os.Binder
+import android.os.Build
 import android.os.Message
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteConfig
 import io.github.bytejuno.theta.plugin.coloros.TriggerDebouncer
@@ -359,9 +360,12 @@ internal object VirtualDisplayPatchHook {
     fun install(env: HookEnvironment): Int = HookReflect.beforeOverloadsOrSingle(
         env = env, className = DMS_BINDER, methodName = "createVirtualDisplay",
     ) { call ->
-        val cfg = call.args.firstOrNull { it is VirtualDisplayConfig } as? VirtualDisplayConfig
+        val cfg = call.args.firstOrNull { it?.javaClass?.name == "android.hardware.display.VirtualDisplayConfig" }
             ?: return@beforeOverloadsOrSingle
-        if (!VirtualDisplayPatchPolicy.isThetaVirtualDisplayName(cfg.name)) return@beforeOverloadsOrSingle
+        // Android 13 exposed this type only inside the framework. Skip unknown vendor layouts.
+        val name = if (Build.VERSION.SDK_INT >= 34) (cfg as? VirtualDisplayConfig)?.name
+            else HookReflect.findFieldValue(cfg, "mName", "name") as? String
+        if (!VirtualDisplayPatchPolicy.isThetaVirtualDisplayName(name)) return@beforeOverloadsOrSingle
         val context = HookReflect.findSystemContext() ?: return@beforeOverloadsOrSingle
         val uid = Binder.getCallingUid()
         val pkg = call.args.filterIsInstance<String>().firstOrNull()
@@ -372,8 +376,11 @@ internal object VirtualDisplayPatchHook {
         if (!ColorOsSuiteConfig.readFromResolver(context.contentResolver).virtualDisplayPatchEnabled) {
             return@beforeOverloadsOrSingle
         }
-        val flags = VirtualDisplayPatchPolicy.computeUpgradedFlags(cfg.flags)
-        if (flags == cfg.flags) return@beforeOverloadsOrSingle
+        val current = if (Build.VERSION.SDK_INT >= 34) (cfg as? VirtualDisplayConfig)?.flags
+            else HookReflect.findFieldValue(cfg, "mFlags", "flags") as? Int
+        if (current == null) return@beforeOverloadsOrSingle
+        val flags = VirtualDisplayPatchPolicy.computeUpgradedFlags(current)
+        if (flags == current) return@beforeOverloadsOrSingle
         val patched = HookReflect.setIntField(cfg, "mFlags", flags) || HookReflect.setIntField(cfg, "flags", flags)
         env.logDiagnostic("VirtualDisplay in-place patch=$patched")
     }
