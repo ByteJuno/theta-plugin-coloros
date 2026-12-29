@@ -10,9 +10,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 
-internal enum class PersonalAccess(val key: String, val label: String, val hint: String) {
+internal enum class PersonalAccess(val key: String, val label: String, val hint: String, val requires: PersonalAccess? = null) {
     NOTES("notes", "读取系统便签", "检索标题和正文，排除回收站。需要系统便签允许访问。"),
-    NOTES_WRITE("notes_write", "新建与回收便签", "每次写入均需要在对话中确认。不支持永久删除。"),
+    NOTES_WRITE("notes_write", "新建与回收便签", "每次写入均需要在对话中确认。不支持永久删除。", NOTES),
+    ALARMS("alarms", "读取系统闹钟", "查看时间、标签、重复设置和启用状态。需要系统时钟开放接口。"),
+    ALARMS_WRITE("alarms_write", "修改与删除闹钟", "改时、启停或删除单个闹钟。每次都需要确认，删除不可撤销。", ALARMS),
     BILLS("bills", "账单与收支统计", "读取系统收录的流水。仅汇总原始金额，不推断退款。"),
     FLIGHTS("flights", "航班", "计划起降时间、航班号和机场"),
     TRAINS("trains", "列车", "计划发车与到站时间、车次和车站"),
@@ -22,10 +24,10 @@ internal enum class PersonalAccess(val key: String, val label: String, val hint:
 
 internal class AccessStore(private val prefs: PluginPrefs) {
     private fun enabled(key: PersonalAccess) = prefs.get("personal." + key.key) == "1"
-    fun allowed(key: PersonalAccess) = enabled(key) && (key != PersonalAccess.NOTES_WRITE || enabled(PersonalAccess.NOTES))
+    fun allowed(key: PersonalAccess) = enabled(key) && (key.requires == null || enabled(key.requires))
     fun toggle(key: PersonalAccess, value: Boolean) {
-        if (key == PersonalAccess.NOTES_WRITE && value) check(enabled(PersonalAccess.NOTES))
-        if (key == PersonalAccess.NOTES && !value) prefs.remove("personal." + PersonalAccess.NOTES_WRITE.key)
+        if (value) key.requires?.let { check(enabled(it)) }
+        else PersonalAccess.entries.filter { it.requires == key }.forEach { prefs.remove("personal." + it.key) }
         prefs.put("personal." + key.key, if (value) "1" else null)
     }
 }

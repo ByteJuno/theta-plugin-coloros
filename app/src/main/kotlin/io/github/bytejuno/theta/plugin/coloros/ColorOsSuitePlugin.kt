@@ -24,6 +24,9 @@ class ColorOsSuitePlugin : ThetaPlugin {
         val notes = ColorNotes(ctx.appContext)
         ctx.register(NoteTool(access, notes, write = false))
         ctx.register(NoteTool(access, notes, write = true))
+        val clock = ClockProvider(ctx.appContext.contentResolver)
+        ctx.register(AlarmTool(access, clock, write = false))
+        ctx.register(AlarmTool(access, clock, write = true))
         ctx.register(PersonalSearch(access, DeviceIndexReader(ctx)))
     }
 }

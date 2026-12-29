@@ -911,7 +911,7 @@ private fun PersonalAccessRows(context: PluginContext) {
                 title = key.label,
                 subtitle = key.hint,
                 checked = key in enabled,
-                enabled = !pending && !failed && (key != PersonalAccess.NOTES_WRITE || PersonalAccess.NOTES in enabled),
+                enabled = !pending && !failed && (key.requires == null || key.requires in enabled),
                 onCheckedChange = { value ->
                     pending = true
                     scope.launch { refresh(key to value) }
