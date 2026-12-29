@@ -31,17 +31,17 @@ class ColorOsSuitePlugin : ThetaPlugin {
     }
 }
 
-private class ColorOsSettingsPage(
-    private val context: PluginContext,
-    private val memoryClient: ColorOsMemoryBridgeClient,
+internal class ColorOsSettingsPage(
+    private val context: PluginContext?,
+    private val memoryClient: ColorOsMemoryBridgeClient?,
 ) : SettingsPage {
     override val id: String = "coloros_suite_settings"
-    override val title: String = "ColorOS 深度集成套件"
-    override val summary: String = "电源键、小布、识屏直达、虚拟屏补丁、闪记与个人资料（唤醒目标与无障碍保活沿用 Theta 内置设置）"
+    override val title: String get() = ColorOsL10n.settingsTitle(context?.appContext)
+    override val summary: String get() = ColorOsL10n.settingsSummary(context?.appContext)
     override val showInHostSettings: Boolean = true
 
     @Composable
     override fun Content() {
-        ColorOsSettingsScreen(context = context, memoryClient = memoryClient)
+        ColorOsSettingsScreen(context = requireNotNull(context), memoryClient = requireNotNull(memoryClient))
     }
 }

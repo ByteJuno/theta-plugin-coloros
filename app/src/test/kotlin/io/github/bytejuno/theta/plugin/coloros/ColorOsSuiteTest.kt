@@ -260,4 +260,27 @@ class ColorOsSuiteTest {
         val errRes = ColorOsMemorySearchTool(brokenClient).call(args("""{"action":"recent_memories"}"""), env)
         assertTrue(errRes.isError)
     }
+
+    @Test
+    fun settingsMetadataSwitchesDynamicallyByLocale() {
+        val prev = java.util.Locale.getDefault()
+        val page = ColorOsSettingsPage(context = null, memoryClient = null)
+        try {
+            java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
+            assertEquals("ColorOS 深度集成套件", page.title)
+            assertEquals(
+                "电源键、小布、识屏直达、虚拟屏补丁、闪记与个人资料（唤醒目标与无障碍保活沿用 Theta 内置设置）",
+                page.summary,
+            )
+
+            java.util.Locale.setDefault(java.util.Locale.ENGLISH)
+            assertEquals("ColorOS Deep Integration Suite", page.title)
+            assertEquals(
+                "Power key, Breeno, Direct capture, Virtual Display patch, AI Memory & personal tools (wake destination & keep-alive follow Theta settings)",
+                page.summary,
+            )
+        } finally {
+            java.util.Locale.setDefault(prev)
+        }
+    }
 }

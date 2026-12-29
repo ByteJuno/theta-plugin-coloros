@@ -36,8 +36,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.bytejuno.theta.plugin.coloros.ColorOsL10n
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteConfig
 import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteSettings
+import io.github.bytejuno.theta.plugin.coloros.colorOsUiTr
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryBridgeClient
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryQueryEngine
 import io.github.bytejuno.thetacore.sdk.HookRuntimeState
@@ -108,7 +110,7 @@ internal fun ColorOsSettingsScreen(
         if (value.isBlank()) return
         val cm = context.appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("ColorOS Suite", value))
-        showNotice("已复制 $label")
+        showNotice(ColorOsL10n.tr("已复制 $label", "Copied $label", context.appContext))
     }
 
     suspend fun loadSettingsViaRoot(): Pair<ColorOsSuiteSettings, Boolean> = withContext(Dispatchers.IO) {
@@ -160,11 +162,20 @@ internal fun ColorOsSettingsScreen(
                 }
                 slotStatuses = list.filter { it.id == ColorOsSuiteConfig.PLUGIN_ID }
                     .associateBy { it.target }
-                if (showFeedback) showNotice("已刷新 ColorOS Hook 运行态与配置")
+                if (showFeedback) showNotice(
+                    ColorOsL10n.tr("已刷新 ColorOS Hook 运行态与配置", "Refreshed ColorOS Hook status and settings", context.appContext),
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice("读取状态失败：${error.message ?: error.javaClass.simpleName}", isError = true)
+                showNotice(
+                    ColorOsL10n.tr(
+                        "读取状态失败：${error.message ?: error.javaClass.simpleName}",
+                        "Failed to read status: ${error.message ?: error.javaClass.simpleName}",
+                        context.appContext,
+                    ),
+                    isError = true,
+                )
             } finally {
                 busy = false
             }
@@ -187,16 +198,43 @@ internal fun ColorOsSettingsScreen(
                 }
                 if (res.isSuccess && res.stdout.trim() == value) {
                     settings = next(settings)
-                    showNotice("已保存「$label」，下次触发即时生效")
+                    showNotice(
+                        ColorOsL10n.tr(
+                            "已保存「$label」，下次触发即时生效",
+                            "Saved \"$label\" — takes effect on next trigger",
+                            context.appContext,
+                        ),
+                    )
                 } else if (res.isSuccess) {
-                    showNotice("「$label」回读不一致，请刷新确认", isError = true)
+                    showNotice(
+                        ColorOsL10n.tr(
+                            "「$label」回读不一致，请刷新确认",
+                            "\"$label\" readback mismatch. Refresh to verify",
+                            context.appContext,
+                        ),
+                        isError = true,
+                    )
                 } else {
-                    showNotice("写入失败（请确认已授权 Root）：${res.stderr.ifBlank { res.error ?: "exit ${res.exitCode}" }}", isError = true)
+                    showNotice(
+                        ColorOsL10n.tr(
+                            "写入失败（请确认已授权 Root）：${res.stderr.ifBlank { res.error ?: "exit ${res.exitCode}" }}",
+                            "Write failed (check Root access): ${res.stderr.ifBlank { res.error ?: "exit ${res.exitCode}" }}",
+                            context.appContext,
+                        ),
+                        isError = true,
+                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice("写入异常：${error.message ?: error.javaClass.simpleName}", isError = true)
+                showNotice(
+                    ColorOsL10n.tr(
+                        "写入异常：${error.message ?: error.javaClass.simpleName}",
+                        "Write error: ${error.message ?: error.javaClass.simpleName}",
+                        context.appContext,
+                    ),
+                    isError = true,
+                )
             } finally {
                 busy = false
             }
@@ -227,32 +265,56 @@ internal fun ColorOsSettingsScreen(
                 noticeError = noticeError,
                 onBack = { route = ColorOsRoute.HOME },
                 onSetPower = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_POWER_MODE, if (enabled) "1" else "0", "电源键长按") {
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_POWER_MODE,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("电源键长按", "Power key long-press", context.appContext),
+                    ) {
                         it.copy(powerEnabled = enabled)
                     }
                 },
                 onSetBreeno = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_BREENO_MODE, if (enabled) "1" else "0", "小布语音唤醒") {
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_BREENO_MODE,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("小布语音唤醒", "Breeno voice wake", context.appContext),
+                    ) {
                         it.copy(breenoEnabled = enabled)
                     }
                 },
                 onSetDirect = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_DIRECT_MODE, if (enabled) "1" else "0", "小布识屏与直达") {
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_DIRECT_MODE,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("小布识屏与直达", "Breeno Direct capture", context.appContext),
+                    ) {
                         it.copy(directEnabled = enabled)
                     }
                 },
                 onSetCircleSearch = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_CIRCLE_SEARCH, if (enabled) "1" else "0", "Google 一圈即搜") {
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_CIRCLE_SEARCH,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("Google 一圈即搜", "Google Circle to Search", context.appContext),
+                    ) {
                         it.copy(circleSearch = enabled)
                     }
                 },
                 onSetSysuiNav = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE, if (enabled) "1" else "0", "导航栏手势唤醒") {
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("导航栏手势唤醒", "Navigation bar wake", context.appContext),
+                    ) {
                         it.copy(sysuiNavEnabled = enabled)
                     }
                 },
                 onSetSysuiHaptic = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_SYSUI_HAPTIC, if (enabled) "1" else "0", "原生马达震动") { it.copy(sysuiHaptic = enabled) }
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_SYSUI_HAPTIC,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("原生马达震动", "Native haptic feedback", context.appContext),
+                    ) { it.copy(sysuiHaptic = enabled) }
                 },
                 onTestWakeup = {
                     val ok = runCatching {
@@ -264,7 +326,8 @@ internal fun ColorOsSettingsScreen(
                         true
                     }.getOrDefault(false)
                     showNotice(
-                        if (ok) "已发送 Theta 快捷唤醒 Intent" else "拉起 Theta 快捷入口失败",
+                        if (ok) ColorOsL10n.tr("已发送 Theta 快捷唤醒 Intent", "Sent Theta quick-wake Intent", context.appContext)
+                        else ColorOsL10n.tr("拉起 Theta 快捷入口失败", "Failed to launch Theta quick wake", context.appContext),
                         isError = !ok,
                     )
                 },
@@ -276,7 +339,11 @@ internal fun ColorOsSettingsScreen(
                 noticeError = noticeError,
                 onBack = { route = ColorOsRoute.HOME },
                 onSetVirtualDisplayPatch = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_VDISPLAY_PATCH, if (enabled) "1" else "0", "后台虚拟屏兼容补丁") {
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_VDISPLAY_PATCH,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("后台虚拟屏兼容补丁", "Background virtual display patch", context.appContext),
+                    ) {
                         it.copy(virtualDisplayPatchEnabled = enabled)
                     }
                 },
@@ -291,7 +358,11 @@ internal fun ColorOsSettingsScreen(
                 probeOk = memoryProbeOk,
                 onBack = { route = ColorOsRoute.HOME },
                 onSetEnabled = { enabled ->
-                    writeSetting(ColorOsSuiteConfig.KEY_AIMEMORY_ENABLED, if (enabled) "1" else "0", "ColorOS 闪记记忆库") {
+                    writeSetting(
+                        ColorOsSuiteConfig.KEY_AIMEMORY_ENABLED,
+                        if (enabled) "1" else "0",
+                        ColorOsL10n.tr("ColorOS 闪记记忆库", "ColorOS AI Memory", context.appContext),
+                    ) {
                         it.copy(aiMemoryEnabled = enabled)
                     }
                 },
@@ -307,22 +378,38 @@ internal fun ColorOsSettingsScreen(
                                     val ok = obj["ok"]?.jsonPrimitive?.content == "true"
                                     memoryProbeOk = ok
                                     memoryProbeResult = if (!ok) {
-                                        "查询返回错误：${obj["error"]?.jsonPrimitive?.content ?: "unknown"}"
+                                        ColorOsL10n.tr(
+                                            "查询返回错误：${obj["error"]?.jsonPrimitive?.content ?: "unknown"}",
+                                            "Query error: ${obj["error"]?.jsonPrimitive?.content ?: "unknown"}",
+                                            context.appContext,
+                                        )
                                     } else {
                                         val arr = obj["memories"]?.jsonArray
-                                        "连接成功，最近读取到 ${arr?.size ?: 0} 条 ColorOS 闪记记录。"
+                                        ColorOsL10n.tr(
+                                            "连接成功，最近读取到 ${arr?.size ?: 0} 条 ColorOS 闪记记录。",
+                                            "Connected. Read ${arr?.size ?: 0} recent ColorOS AI Memory entries.",
+                                            context.appContext,
+                                        )
                                     }
                                 },
                                 onFailure = {
                                     memoryProbeOk = false
-                                    memoryProbeResult = "连接失败，请核对闪记作用域，升级插件后重启闪记进程。"
+                                    memoryProbeResult = ColorOsL10n.tr(
+                                        "连接失败，请核对闪记作用域，升级插件后重启闪记进程。",
+                                        "Connection failed. Verify the AI Memory scope and restart the AI Memory app after upgrading.",
+                                        context.appContext,
+                                    )
                                 },
                             )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
                             memoryProbeOk = false
-                            memoryProbeResult = "闪记探测失败：${error.javaClass.simpleName}"
+                            memoryProbeResult = ColorOsL10n.tr(
+                                "闪记探测失败：${error.javaClass.simpleName}",
+                                "AI Memory probe failed: ${error.javaClass.simpleName}",
+                                context.appContext,
+                            )
                         } finally {
                             busy = false
                         }
@@ -336,7 +423,9 @@ internal fun ColorOsSettingsScreen(
                 noticeError = noticeError,
                 onBack = { route = ColorOsRoute.HOME },
                 onRefresh = { refreshAll(showFeedback = true) },
-                onCopyLogs = { targetName, logs -> copyText("$targetName 日志", logs) },
+                onCopyLogs = { targetName, logs ->
+                    copyText(ColorOsL10n.tr("$targetName 日志", "$targetName logs", context.appContext), logs)
+                },
             )
         }
     }
@@ -355,6 +444,7 @@ private fun HomeDashboardPage(
     onNavigate: (ColorOsRoute) -> Unit,
 ) {
     val tokens = ThetaUi.tokens
+    val isZh = ColorOsL10n.isChineseUi()
     val total = ColorOsSuiteConfig.ALL_TARGETS.size
     val activeCount = ColorOsSuiteConfig.ALL_TARGETS.count { slotStatuses[it]?.state == HookRuntimeState.ACTIVE }
     val enabledWakeups = listOf(
@@ -365,12 +455,18 @@ private fun HomeDashboardPage(
     ).count { it }
 
     ThetaSettingsPage(
-        title = "ColorOS 深度集成套件",
+        title = colorOsUiTr("ColorOS 深度集成套件", "ColorOS Deep Integration Suite"),
     ) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let { FeedbackStrip(it, isError = noticeError) }
         if (thetaPowerActive) {
-            FeedbackStrip("检测到 Theta Power 已接管电源键唤醒，本套件电源键 Hook 已自动让位。", isError = false)
+            FeedbackStrip(
+                colorOsUiTr(
+                    "检测到 Theta Power 已接管电源键唤醒，本套件电源键 Hook 已自动让位。",
+                    "Theta Power is managing power-key wake; this suite's power-key hook automatically yields.",
+                ),
+                isError = false,
+            )
         }
 
         // Hero status card
@@ -386,18 +482,23 @@ private fun HomeDashboardPage(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         ThetaText(
-                            text = if (activeCount == total) "全部作用域已激活" else if (activeCount > 0) "部分作用域运行中" else "尚未激活作用域",
+                            text = when {
+                                activeCount == total -> colorOsUiTr("全部作用域已激活", "All scopes active")
+                                activeCount > 0 -> colorOsUiTr("部分作用域运行中", "Some scopes active")
+                                else -> colorOsUiTr("尚未激活作用域", "No active scopes")
+                            },
                             role = ThetaTextRole.TITLE_LARGE,
                             fontWeight = FontWeight.SemiBold,
                         )
                         ThetaText(
-                            text = "已就绪 $activeCount / $total 个 LSPosed 槽位",
+                            text = if (isZh) "已就绪 $activeCount / $total 个 LSPosed 槽位"
+                            else "$activeCount / $total LSPosed slots ready",
                             role = ThetaTextRole.BODY_SMALL,
                             color = tokens.onSurfaceVariant,
                         )
                     }
                     ThetaStatusBadge(
-                        label = "$activeCount/$total 在线",
+                        label = if (isZh) "$activeCount/$total 在线" else "$activeCount/$total active",
                         positive = activeCount > 0,
                     )
                 }
@@ -410,7 +511,7 @@ private fun HomeDashboardPage(
                     ColorOsSuiteConfig.ALL_TARGETS.forEach { target ->
                         val st = slotStatuses[target]?.state ?: HookRuntimeState.UNKNOWN
                         ScopeStatusPill(
-                            label = targetShortName(target),
+                            label = targetShortName(target, isZh),
                             active = st == HookRuntimeState.ACTIVE,
                             error = st in setOf(HookRuntimeState.ERROR, HookRuntimeState.CIRCUIT_OPEN, HookRuntimeState.QUARANTINED),
                         )
@@ -426,34 +527,39 @@ private fun HomeDashboardPage(
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        ThetaText("刷新运行态", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ThetaText(colorOsUiTr("刷新运行态", "Refresh status"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     ThetaSecondaryButton(
                         onClick = { onNavigate(ColorOsRoute.DIAGNOSTICS) },
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        ThetaText("作用域诊断", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ThetaText(colorOsUiTr("作用域诊断", "Diagnostics"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
 
-        ThetaSectionTitle("功能模块")
+        ThetaSectionTitle(colorOsUiTr("功能模块", "Modules"))
         ThetaCard {
             ThetaLinkRow(
-                title = "唤醒与快捷手势",
-                summary = "电源键、小布语音、识屏直达与导航栏手势",
-                trailingContent = { ValueTrailing("$enabledWakeups / 4 开启", if (enabledWakeups > 0) tokens.primary else tokens.onSurfaceVariant) },
+                title = colorOsUiTr("唤醒与快捷手势", "Wakeup & gestures"),
+                summary = colorOsUiTr("电源键、小布语音、识屏直达与导航栏手势", "Power key, Breeno voice, Direct capture & navigation bar"),
+                trailingContent = {
+                    ValueTrailing(
+                        if (isZh) "$enabledWakeups / 4 开启" else "$enabledWakeups / 4 on",
+                        if (enabledWakeups > 0) tokens.primary else tokens.onSurfaceVariant,
+                    )
+                },
                 onClick = { onNavigate(ColorOsRoute.WAKEUP) },
             )
             ThetaDivider()
             ThetaLinkRow(
-                title = "后台虚拟屏兼容补丁",
-                summary = "保留后台任务触控与内容隔离标志",
+                title = colorOsUiTr("后台虚拟屏兼容补丁", "Virtual display patch"),
+                summary = colorOsUiTr("保留后台任务触控与内容隔离标志", "Preserves background task touch & content isolation flags"),
                 trailingContent = {
                     ValueTrailing(
-                        flagLabel(settings.virtualDisplayPatchEnabled),
+                        flagLabel(settings.virtualDisplayPatchEnabled, isZh),
                         if (settings.virtualDisplayPatchEnabled) tokens.primary else tokens.onSurfaceVariant,
                     )
                 },
@@ -461,11 +567,11 @@ private fun HomeDashboardPage(
             )
             ThetaDivider()
             ThetaLinkRow(
-                title = "闪记与个人资料",
-                summary = "小布闪记、便签、账单与行程",
+                title = colorOsUiTr("闪记与个人资料", "AI Memory & personal"),
+                summary = colorOsUiTr("小布闪记、便签、账单与行程", "ColorOS AI Memory, notes, bills & trips"),
                 trailingContent = {
                     ValueTrailing(
-                        "闪记" + flagLabel(settings.aiMemoryEnabled),
+                        if (isZh) "闪记${flagLabel(settings.aiMemoryEnabled, true)}" else flagLabel(settings.aiMemoryEnabled, false),
                         if (settings.aiMemoryEnabled) tokens.primary else tokens.onSurfaceVariant,
                     )
                 },
@@ -473,14 +579,17 @@ private fun HomeDashboardPage(
             )
             ThetaDivider()
             ThetaLinkRow(
-                title = "LSPosed 作用域与实时日志",
-                summary = "逐槽位查看运行版本、进程 PID 与错误日志",
+                title = colorOsUiTr("LSPosed 作用域与实时日志", "LSPosed scopes & logs"),
+                summary = colorOsUiTr("逐槽位查看运行版本、进程 PID 与错误日志", "Inspect loaded version, PID & error logs per scope"),
                 onClick = { onNavigate(ColorOsRoute.DIAGNOSTICS) },
             )
         }
 
         ThetaHintText(
-            "首次使用请在插件详情页发布内嵌 Hook，并在 LSPosed 勾选所需作用域（系统框架、系统界面、小布助手、小布识屏、小布记忆）后重启；功能开关热生效无需重启。",
+            colorOsUiTr(
+                "首次使用请在插件详情页发布内嵌 Hook，并在 LSPosed 勾选所需作用域（系统框架、系统界面、小布助手、小布识屏、小布记忆）后重启；功能开关热生效无需重启。",
+                "First time: publish the embedded hook from the plugin detail page, enable the scopes in LSPosed (System Framework, SystemUI, Breeno, Color Direct, AI Memory), and reboot. Feature switches apply live.",
+            ),
         )
     }
 }
@@ -502,21 +611,30 @@ private fun WakeupSubPage(
     onTestWakeup: () -> Unit,
 ) {
     val view = LocalView.current
-    ThetaSettingsPage(title = "唤醒与快捷手势", onBack = onBack) {
+    ThetaSettingsPage(title = colorOsUiTr("唤醒与快捷手势", "Wakeup & gestures"), onBack = onBack) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let { FeedbackStrip(it, isError = noticeError) }
         if (thetaPowerActive) {
-            FeedbackStrip("Theta Power 已接管电源键唤醒，本插件电源键开关已自动禁用让位。", isError = false)
+            FeedbackStrip(
+                colorOsUiTr(
+                    "Theta Power 已接管电源键唤醒，本插件电源键开关已自动禁用让位。",
+                    "Theta Power is handling power-key wake; this toggle is disabled automatically.",
+                ),
+                isError = false,
+            )
         }
 
-        ThetaSectionTitle("触发源")
+        ThetaSectionTitle(colorOsUiTr("触发源", "Triggers"))
         ThetaCard {
             ThetaSwitchRow(
-                title = "电源键长按唤醒",
+                title = colorOsUiTr("电源键长按唤醒", "Power key long-press"),
                 subtitle = if (thetaPowerActive) {
-                    "已被 Theta Power 插件接管，自动让位避免重复唤醒"
+                    colorOsUiTr("已被 Theta Power 插件接管，自动让位避免重复唤醒", "Yielding to Theta Power plugin to avoid duplicate wakeups")
                 } else {
-                    "长按电源键唤起 Theta，目标页由 Theta 内置「助手唤醒」决定"
+                    colorOsUiTr(
+                        "长按电源键唤起 Theta，目标页由 Theta 内置「助手唤醒」决定",
+                        "Long-press power key to wake Theta; destination follows Theta Assistant Wake settings",
+                    )
                 },
                 checked = settings.powerEnabled,
                 onCheckedChange = onSetPower,
@@ -524,51 +642,57 @@ private fun WakeupSubPage(
             )
             ThetaDivider()
             ThetaSwitchRow(
-                title = "小布语音与耳机唤醒",
-                subtitle = "拦截小布语音触发并交给 Theta，保留识别到的语音文本",
+                title = colorOsUiTr("小布语音与耳机唤醒", "Breeno voice & headset wake"),
+                subtitle = colorOsUiTr("拦截小布语音触发并交给 Theta，保留识别到的语音文本", "Redirects Breeno voice trigger to Theta while keeping recognized text"),
                 checked = settings.breenoEnabled,
                 onCheckedChange = onSetBreeno,
                 enabled = !busy,
             )
             ThetaDivider()
             ThetaSwitchRow(
-                title = "ColorOS 识屏与直达",
-                subtitle = "拦截小布识屏触发并附带屏幕识别文本传给 Theta",
+                title = colorOsUiTr("ColorOS 识屏与直达", "ColorOS Direct capture"),
+                subtitle = colorOsUiTr("拦截小布识屏触发并附带屏幕识别文本传给 Theta", "Redirects Color Direct capture and forwards recognized screen text to Theta"),
                 checked = settings.directEnabled,
                 onCheckedChange = onSetDirect,
                 enabled = !busy,
             )
             ThetaDivider()
             ThetaSwitchRow(
-                title = "导航栏手势唤醒",
-                subtitle = if (settings.circleSearch) "底角助手手势唤起 Theta，长按导航条交给 Google"
-                    else "接管导航条长按识屏及底角助手手势唤起 Theta",
+                title = colorOsUiTr("导航栏手势唤醒", "Navigation bar gesture wake"),
+                subtitle = if (settings.circleSearch) {
+                    colorOsUiTr("底角助手手势唤起 Theta，长按导航条交给 Google", "Corner gesture wakes Theta; nav-bar long-press triggers Google")
+                } else {
+                    colorOsUiTr("接管导航条长按识屏及底角助手手势唤起 Theta", "Redirects nav-bar long-press and corner assistant gesture to Theta")
+                },
                 checked = settings.sysuiNavEnabled,
                 onCheckedChange = onSetSysuiNav,
                 enabled = !busy,
             )
             ThetaDivider()
             ThetaSwitchRow(
-                title = "长按导航条使用 Google 一圈即搜",
-                subtitle = "系统可能将屏幕内容提供给 Google。需要 Google 应用和系统识屏服务，不可用时保留原操作。",
+                title = colorOsUiTr("长按导航条使用 Google 一圈即搜", "Google Circle to Search on nav long-press"),
+                subtitle = colorOsUiTr(
+                    "系统可能将屏幕内容提供给 Google。需要 Google 应用和系统识屏服务，不可用时保留原操作。",
+                    "The system may send screen contents to Google. Requires Google app and system screen search; falls back when unavailable.",
+                ),
                 checked = settings.circleSearch,
                 onCheckedChange = onSetCircleSearch,
                 enabled = !busy,
             )
         }
 
-        ThetaSectionTitle("触感反馈")
+        ThetaSectionTitle(colorOsUiTr("触感反馈", "Haptics"))
         ThetaCard {
             ThetaSwitchRow(
-                title = "导航栏手势启用原生震动",
-                subtitle = "唤醒成功后轻震反馈，跟随系统触感总开关",
+                title = colorOsUiTr("导航栏手势启用原生震动", "Native haptic feedback on nav gesture"),
+                subtitle = colorOsUiTr("唤醒成功后轻震反馈，跟随系统触感总开关", "Gentle vibration on wake; follows system haptic toggle"),
                 checked = settings.sysuiHaptic,
                 onCheckedChange = onSetSysuiHaptic,
                 enabled = !busy && settings.sysuiNavEnabled,
             )
         }
 
-        ThetaSectionTitle("快速自检")
+        ThetaSectionTitle(colorOsUiTr("快速自检", "Quick check"))
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -578,7 +702,7 @@ private fun WakeupSubPage(
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
             ) {
-                ThetaText("测试唤醒入口", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ThetaText(colorOsUiTr("测试唤醒入口", "Test wake"), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             ThetaSecondaryButton(
                 onClick = {
@@ -587,10 +711,15 @@ private fun WakeupSubPage(
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
             ) {
-                ThetaText("测试长按触感", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ThetaText(colorOsUiTr("测试长按触感", "Test haptic"), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        ThetaHintText("唤醒后的目标界面（快捷问答 / 完整聊天）与自动语音听写统一在 Theta「设置 → 语音与朗读 → 助手唤醒」中配置。")
+        ThetaHintText(
+            colorOsUiTr(
+                "唤醒后的目标界面（快捷问答 / 完整聊天）与自动语音听写统一在 Theta「设置 → 语音与朗读 → 助手唤醒」中配置。",
+                "Wake destination (Quick Ask / Full Chat) and auto-voice are configured in Theta Settings → Voice → Assistant Wake.",
+            ),
+        )
     }
 }
 
@@ -603,21 +732,34 @@ private fun SystemGuardsSubPage(
     onBack: () -> Unit,
     onSetVirtualDisplayPatch: (Boolean) -> Unit,
 ) {
-    ThetaSettingsPage(title = "后台虚拟屏兼容补丁", onBack = onBack) {
+    ThetaSettingsPage(title = colorOsUiTr("后台虚拟屏兼容补丁", "Virtual display patch"), onBack = onBack) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let { FeedbackStrip(it, isError = noticeError) }
-        ThetaSectionTitle("系统框架补丁")
+        ThetaSectionTitle(colorOsUiTr("系统框架补丁", "System framework patch"))
         ThetaCard {
             ThetaSwitchRow(
-                title = "启用后台虚拟屏兼容补丁",
-                subtitle = "为 Theta 后台虚拟屏补齐触控与内容隔离标志，避免被 ColorOS 后台策略拦截",
+                title = colorOsUiTr("启用后台虚拟屏兼容补丁", "Enable background virtual display patch"),
+                subtitle = colorOsUiTr(
+                    "为 Theta 后台虚拟屏补齐触控与内容隔离标志，避免被 ColorOS 后台策略拦截",
+                    "Restores touch and content-isolation flags on Theta's background virtual display under ColorOS policies",
+                ),
                 checked = settings.virtualDisplayPatchEnabled,
                 onCheckedChange = onSetVirtualDisplayPatch,
                 enabled = !busy,
             )
         }
-        ThetaHintText("无障碍自动保持已内置到 Theta「设置 → 设备权限 → 屏幕控制与 Root」，本套件不再重复守护。")
-        ThetaHintText("首次开启需确认 LSPosed 已勾选「系统框架」并重启系统生效。")
+        ThetaHintText(
+            colorOsUiTr(
+                "无障碍自动保持已内置到 Theta「设置 → 设备权限 → 屏幕控制与 Root」，本套件不再重复守护。",
+                "Accessibility keep-alive is built into Theta Settings → Device permissions → Screen control & Root.",
+            ),
+        )
+        ThetaHintText(
+            colorOsUiTr(
+                "首次开启需确认 LSPosed 已勾选「系统框架」并重启系统生效。",
+                "First time: enable System Framework in LSPosed and reboot.",
+            ),
+        )
     }
 }
 
@@ -634,15 +776,18 @@ private fun AiMemorySubPage(
     onSetEnabled: (Boolean) -> Unit,
     onProbe: () -> Unit,
 ) {
-    ThetaSettingsPage(title = "闪记与个人资料", onBack = onBack) {
+    ThetaSettingsPage(title = colorOsUiTr("闪记与个人资料", "AI Memory & personal"), onBack = onBack) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let { FeedbackStrip(it, isError = noticeError) }
 
-        ThetaSectionTitle("只读桥接")
+        ThetaSectionTitle(colorOsUiTr("只读桥接", "Read-only bridge"))
         ThetaCard {
             ThetaSwitchRow(
-                title = "启用小布记忆只读检索",
-                subtitle = "允许 Theta 通过 coloros_memory_search / coloros_memory_get 检索闪记笔记、截图 OCR 与收藏地点",
+                title = colorOsUiTr("启用小布记忆只读检索", "Enable ColorOS AI Memory read-only access"),
+                subtitle = colorOsUiTr(
+                    "允许 Theta 通过 coloros_memory_search / coloros_memory_get 检索闪记笔记、截图 OCR 与收藏地点",
+                    "Allows Theta to query notes, screenshot OCR & saved places via coloros_memory_search / coloros_memory_get",
+                ),
                 checked = settings.aiMemoryEnabled,
                 onCheckedChange = onSetEnabled,
                 enabled = !busy,
@@ -654,7 +799,7 @@ private fun AiMemorySubPage(
             enabled = !busy && settings.aiMemoryEnabled,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            ThetaText("测试读取最近 3 条闪记记录")
+            ThetaText(colorOsUiTr("测试读取最近 3 条闪记记录", "Test reading 3 recent memories"))
         }
 
         probeResult?.let { msg ->
@@ -662,7 +807,12 @@ private fun AiMemorySubPage(
         }
 
         PersonalAccessRows(context)
-        ThetaHintText("安全边界：小布记忆内的 DataShareProvider 桥接仅放行 Root 与 Theta 自身 UID，所有 SQL 查询严格只读并限制返回大小。")
+        ThetaHintText(
+            colorOsUiTr(
+                "安全边界：小布记忆内的 DataShareProvider 桥接仅放行 Root 与 Theta 自身 UID，所有 SQL 查询严格只读并限制返回大小。",
+                "Security boundary: the DataShareProvider bridge allows only Root and Theta's UID; all SQL queries are read-only and size-bounded.",
+            ),
+        )
     }
 }
 
@@ -677,9 +827,10 @@ private fun DiagnosticsSubPage(
     onCopyLogs: (String, String) -> Unit,
 ) {
     val tokens = ThetaUi.tokens
+    val isZh = ColorOsL10n.isChineseUi()
     var expandedTargets by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    ThetaSettingsPage(title = "作用域诊断与日志", onBack = onBack) {
+    ThetaSettingsPage(title = colorOsUiTr("作用域诊断与日志", "Scope diagnostics & logs"), onBack = onBack) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let { FeedbackStrip(it, isError = noticeError) }
 
@@ -688,17 +839,20 @@ private fun DiagnosticsSubPage(
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            ThetaText("刷新全部 ${ColorOsSuiteConfig.ALL_TARGETS.size} 个槽位状态")
+            ThetaText(
+                if (isZh) "刷新全部 ${ColorOsSuiteConfig.ALL_TARGETS.size} 个槽位状态"
+                else "Refresh all ${ColorOsSuiteConfig.ALL_TARGETS.size} slots",
+            )
         }
 
-        ThetaSectionTitle("作用域运行态")
+        ThetaSectionTitle(colorOsUiTr("作用域运行态", "Scope runtime status"))
         ColorOsSuiteConfig.ALL_TARGETS.forEach { target ->
             val slot = slotStatuses[target]
             val st = slot?.state ?: HookRuntimeState.NOT_PUBLISHED
             val logs = slot?.diagnosticLogs.orEmpty()
             val hasError = !slot?.lastError.isNullOrBlank()
             val showLogs = target in expandedTargets || hasError
-            val shortName = targetShortName(target)
+            val shortName = targetShortName(target, isZh)
 
             ThetaCard {
                 Column(
@@ -721,7 +875,7 @@ private fun DiagnosticsSubPage(
                             )
                         }
                         ThetaStatusBadge(
-                            label = stateShortLabel(st),
+                            label = stateShortLabel(st, isZh),
                             positive = st == HookRuntimeState.ACTIVE,
                         )
                     }
@@ -729,11 +883,11 @@ private fun DiagnosticsSubPage(
                     ThetaText(
                         text = buildString {
                             if (slot != null) {
-                                append("发布 v${slot.publishedVersionCode} · 运行 ")
-                                append(slot.loadedVersionCode?.let { "v$it" } ?: "未加载")
+                                append(if (isZh) "发布 v${slot.publishedVersionCode} · 运行 " else "Published v${slot.publishedVersionCode} · Loaded ")
+                                append(slot.loadedVersionCode?.let { "v$it" } ?: if (isZh) "未加载" else "none")
                                 slot.processName?.takeIf { it.isNotBlank() }?.let { append(" · PID ${slot.pid}") }
                             } else {
-                                append("尚未发布到宿主 Hook 槽位")
+                                append(if (isZh) "尚未发布到宿主 Hook 槽位" else "Not published to host hook slot")
                             }
                         },
                         role = ThetaTextRole.BODY_SMALL,
@@ -755,14 +909,19 @@ private fun DiagnosticsSubPage(
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                ThetaText(if (showLogs) "收起日志" else "查看日志 (${logs.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                ThetaText(
+                                    if (showLogs) colorOsUiTr("收起日志", "Hide logs")
+                                    else (if (isZh) "查看日志 (${logs.size})" else "View logs (${logs.size})"),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             if (showLogs) {
                                 ThetaTonalButton(
                                     onClick = { onCopyLogs(shortName, logs.joinToString("\n")) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    ThetaText("复制日志", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    ThetaText(colorOsUiTr("复制日志", "Copy logs"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -871,27 +1030,58 @@ private fun ValueTrailing(text: String, color: Color) {
     }
 }
 
-private fun flagLabel(on: Boolean): String = if (on) "已开启" else "已关闭"
+private fun flagLabel(on: Boolean, isZh: Boolean): String = when {
+    isZh && on -> "已开启"
+    isZh -> "已关闭"
+    on -> "On"
+    else -> "Off"
+}
 
-private fun targetShortName(target: String): String = when (target) {
-    ColorOsSuiteConfig.TARGET_SYSTEM -> "系统框架"
-    ColorOsSuiteConfig.TARGET_SYSTEMUI -> "系统界面"
-    ColorOsSuiteConfig.TARGET_BREENO -> "小布助手"
-    ColorOsSuiteConfig.TARGET_COLOR_DIRECT -> "小布识屏"
-    ColorOsSuiteConfig.TARGET_AI_MEMORY -> "小布记忆"
+private fun targetShortName(target: String, isZh: Boolean): String = when (target) {
+    ColorOsSuiteConfig.TARGET_SYSTEM -> if (isZh) "系统框架" else "System"
+    ColorOsSuiteConfig.TARGET_SYSTEMUI -> if (isZh) "系统界面" else "SystemUI"
+    ColorOsSuiteConfig.TARGET_BREENO -> if (isZh) "小布助手" else "Breeno"
+    ColorOsSuiteConfig.TARGET_COLOR_DIRECT -> if (isZh) "小布识屏" else "Direct"
+    ColorOsSuiteConfig.TARGET_AI_MEMORY -> if (isZh) "小布记忆" else "AI Memory"
     else -> target
 }
 
-private fun stateShortLabel(state: HookRuntimeState): String = when (state) {
-    HookRuntimeState.ACTIVE -> "已激活"
-    HookRuntimeState.PENDING_RESTART -> "待重启"
-    HookRuntimeState.SCOPE_MISSING -> "缺作用域"
-    HookRuntimeState.DISABLED -> "已停用"
-    HookRuntimeState.NOT_PUBLISHED -> "未发布"
-    HookRuntimeState.CIRCUIT_OPEN -> "已熔断"
-    HookRuntimeState.QUARANTINED -> "已隔离"
-    HookRuntimeState.ERROR -> "异常"
-    HookRuntimeState.UNKNOWN -> "未知"
+private fun stateShortLabel(state: HookRuntimeState, isZh: Boolean): String = when (state) {
+    HookRuntimeState.ACTIVE -> if (isZh) "已激活" else "Active"
+    HookRuntimeState.PENDING_RESTART -> if (isZh) "待重启" else "Reboot"
+    HookRuntimeState.SCOPE_MISSING -> if (isZh) "缺作用域" else "No scope"
+    HookRuntimeState.DISABLED -> if (isZh) "已停用" else "Disabled"
+    HookRuntimeState.NOT_PUBLISHED -> if (isZh) "未发布" else "Unpublished"
+    HookRuntimeState.CIRCUIT_OPEN -> if (isZh) "已熔断" else "Tripped"
+    HookRuntimeState.QUARANTINED -> if (isZh) "已隔离" else "Quarantined"
+    HookRuntimeState.ERROR -> if (isZh) "异常" else "Error"
+    HookRuntimeState.UNKNOWN -> if (isZh) "未知" else "Unknown"
+}
+
+@Composable
+private fun personalAccessLabel(key: PersonalAccess): String = when (key) {
+    PersonalAccess.NOTES -> colorOsUiTr(key.label, "Read system notes")
+    PersonalAccess.NOTES_WRITE -> colorOsUiTr(key.label, "Create & trash notes")
+    PersonalAccess.ALARMS -> colorOsUiTr(key.label, "Read system alarms")
+    PersonalAccess.ALARMS_WRITE -> colorOsUiTr(key.label, "Edit & delete alarms")
+    PersonalAccess.BILLS -> colorOsUiTr(key.label, "Bills & spending")
+    PersonalAccess.FLIGHTS -> colorOsUiTr(key.label, "Flights")
+    PersonalAccess.TRAINS -> colorOsUiTr(key.label, "Trains")
+    PersonalAccess.HOTELS -> colorOsUiTr(key.label, "Hotel bookings")
+    PersonalAccess.TODOS -> colorOsUiTr(key.label, "To-dos")
+}
+
+@Composable
+private fun personalAccessHint(key: PersonalAccess): String = when (key) {
+    PersonalAccess.NOTES -> colorOsUiTr(key.hint, "Search titles and bodies excluding trash. Requires Notes access.")
+    PersonalAccess.NOTES_WRITE -> colorOsUiTr(key.hint, "Each write requires chat confirmation. Permanent delete is disabled.")
+    PersonalAccess.ALARMS -> colorOsUiTr(key.hint, "View time, label, repeat rules and enabled state. Requires Clock access.")
+    PersonalAccess.ALARMS_WRITE -> colorOsUiTr(key.hint, "Change time, toggle, or delete a single alarm. Always confirmed; delete is irreversible.")
+    PersonalAccess.BILLS -> colorOsUiTr(key.hint, "Read system-recorded transactions. Sums raw amounts without refund inference.")
+    PersonalAccess.FLIGHTS -> colorOsUiTr(key.hint, "Scheduled times, flight numbers, and airports")
+    PersonalAccess.TRAINS -> colorOsUiTr(key.hint, "Scheduled departure/arrival, train numbers, and stations")
+    PersonalAccess.HOTELS -> colorOsUiTr(key.hint, "Hotel name, address, check-in and check-out times")
+    PersonalAccess.TODOS -> colorOsUiTr(key.hint, "Task names, due times, and sources")
 }
 
 @Composable
@@ -914,18 +1104,28 @@ private fun PersonalAccessRows(context: PluginContext) {
     }
     LaunchedEffect(access) { refresh() }
 
-    ThetaSectionTitle("个人资料")
-    ThetaHintText("默认全部关闭。查询内容会进入会话并可能发送给当前模型。关闭开关不会删除已有对话。")
-    if (failed) FeedbackStrip("读取或保存授权失败，请返回后重试。", isError = true)
+    ThetaSectionTitle(colorOsUiTr("个人资料", "Personal data"))
+    ThetaHintText(
+        colorOsUiTr(
+            "默认全部关闭。查询内容会进入会话并可能发送给当前模型。关闭开关不会删除已有对话。",
+            "All disabled by default. Retrieved content enters the chat and may be sent to your active model. Turning a toggle off does not delete past chats.",
+        ),
+    )
+    if (failed) FeedbackStrip(colorOsUiTr("读取或保存授权失败，请返回后重试。", "Failed to load or save access settings. Go back and try again."), isError = true)
     PersonalAccess.entries.forEach { key ->
         if (key == PersonalAccess.BILLS) {
-            ThetaSectionTitle("系统数据索引 · DMP")
-            ThetaHintText("开启即允许通过 Root 只读查询当前用户的对应索引。需要支持 JSON 的 sqlite3。索引可能延迟或缺失。")
+            ThetaSectionTitle(colorOsUiTr("系统数据索引 · DMP", "System data index · DMP"))
+            ThetaHintText(
+                colorOsUiTr(
+                    "开启即允许通过 Root 只读查询当前用户的对应索引。需要支持 JSON 的 sqlite3。索引可能延迟或缺失。",
+                    "Allows Root read-only queries against this user's index. Requires sqlite3 with JSON support. Data may be delayed or incomplete.",
+                ),
+            )
         }
         ThetaCard {
             ThetaSwitchRow(
-                title = key.label,
-                subtitle = key.hint,
+                title = personalAccessLabel(key),
+                subtitle = personalAccessHint(key),
                 checked = key in enabled,
                 enabled = !pending && !failed && (key.requires == null || key.requires in enabled),
                 onCheckedChange = { value ->
