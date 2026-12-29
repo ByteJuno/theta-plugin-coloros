@@ -1069,6 +1069,13 @@ private fun personalAccessLabel(key: PersonalAccess): String = when (key) {
     PersonalAccess.TRAINS -> colorOsUiTr(key.label, "Trains")
     PersonalAccess.HOTELS -> colorOsUiTr(key.label, "Hotel bookings")
     PersonalAccess.TODOS -> colorOsUiTr(key.label, "To-dos")
+    PersonalAccess.CALENDAR_TODOS -> colorOsUiTr(key.label, "Calendar tasks")
+    PersonalAccess.DAILY_EVENTS -> colorOsUiTr(key.label, "Daily events")
+    PersonalAccess.COLLECTIONS -> colorOsUiTr(key.label, "Memory collections")
+    PersonalAccess.RECORDINGS -> colorOsUiTr(key.label, "Recording index")
+    PersonalAccess.FILES -> colorOsUiTr(key.label, "Local file index")
+    PersonalAccess.APP_FILES -> colorOsUiTr(key.label, "App file index")
+    PersonalAccess.PHOTOS -> colorOsUiTr(key.label, "Photo and screenshot index")
 }
 
 @Composable
@@ -1082,6 +1089,13 @@ private fun personalAccessHint(key: PersonalAccess): String = when (key) {
     PersonalAccess.TRAINS -> colorOsUiTr(key.hint, "Scheduled departure/arrival, train numbers, and stations")
     PersonalAccess.HOTELS -> colorOsUiTr(key.hint, "Hotel name, address, check-in and check-out times")
     PersonalAccess.TODOS -> colorOsUiTr(key.hint, "Task names, due times, and sources")
+    PersonalAccess.CALENDAR_TODOS -> colorOsUiTr(key.hint, "Planned times and source app. A planned end does not imply completion.")
+    PersonalAccess.DAILY_EVENTS -> colorOsUiTr(key.hint, "System-inferred activities and times may be inaccurate.")
+    PersonalAccess.COLLECTIONS -> colorOsUiTr(key.hint, "Names and summaries filtered by indexing time.")
+    PersonalAccess.RECORDINGS -> colorOsUiTr(key.hint, "Names, duration and transcript availability. No audio or transcript text.")
+    PersonalAccess.FILES -> colorOsUiTr(key.hint, "Names, titles and sizes. No paths or file contents.")
+    PersonalAccess.APP_FILES -> colorOsUiTr(key.hint, "Names, source apps and sizes. Files stay closed.")
+    PersonalAccess.PHOTOS -> colorOsUiTr(key.hint, "Albums, tags and captions. Original images stay closed.")
 }
 
 @Composable

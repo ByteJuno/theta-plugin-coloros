@@ -20,6 +20,13 @@ internal enum class PersonalAccess(val key: String, val label: String, val hint:
     TRAINS("trains", "列车", "计划发车与到站时间、车次和车站"),
     HOTELS("hotels", "酒店预订", "酒店、地址、入住与退房时间"),
     TODOS("todos", "待办", "任务名称、计划时间和来源"),
+    CALENDAR_TODOS("calendar_todos", "日历待办", "计划起止时间和来源应用。计划结束不代表已完成。"),
+    DAILY_EVENTS("daily_events", "生活事件", "系统推断的活动和时间，可能不准确。"),
+    COLLECTIONS("memory_collections", "记忆合集", "合集名称与摘要。按索引写入时间筛选。"),
+    RECORDINGS("coloros_recordings", "系统录音索引", "名称、时长和转写状态。不读取音频或转写正文。"),
+    FILES("files", "本地文件索引", "文件名、标题和大小。不返回路径或正文。"),
+    APP_FILES("app_files", "应用文件索引", "文件名、来源应用和大小。不打开文件。"),
+    PHOTOS("photos", "照片与截图索引", "相册、标签和图片描述。仅读取索引，不打开原图。"),
 }
 
 internal class AccessStore(private val prefs: PluginPrefs) {
