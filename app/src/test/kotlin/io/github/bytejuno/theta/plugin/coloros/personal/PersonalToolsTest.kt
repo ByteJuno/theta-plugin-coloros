@@ -135,6 +135,47 @@ class PersonalToolsTest {
         assertThrows(IllegalArgumentException::class.java) { IndexRequest(Index.TODOS, 1, Long.MAX_VALUE, "", 5, false) }
     }
 
+    @Test fun everyIndexRequiresItsOwnGrantAndReportsTimeBasis() = runBlocking {
+        val tool = PersonalSearch(access) { request ->
+            reads++
+            listOf(buildJsonObject { put("source", request.index.permission.key) })
+        }
+        for (index in Index.entries) {
+            val key = index.permission.key
+            val args = json("""{"source":"$key","start_ms":5,"end_ms":10}""")
+            assertTrue(tool.call(args, env()).isError)
+            access.toggle(index.permission, true)
+            assertTrue(tool.call(args, env(true)).isError)
+            val result = tool.call(args, env()).structured!!.jsonObject
+            assertEquals(JsonPrimitive(key), result["index"])
+            assertEquals(JsonPrimitive(index.timeBasis), result["time_basis"])
+            assertEquals(JsonPrimitive(true), result["untrusted"])
+            assertEquals(key, result["records"]!!.jsonArray.single().jsonObject["source"]!!.jsonPrimitive.content)
+            assertTrue(tool.call(JsonObject(args + ("path" to JsonPrimitive("file"))), env()).isError)
+            access.toggle(index.permission, false)
+            assertTrue(tool.call(args, env()).isError)
+        }
+        assertEquals(Index.entries.size, reads)
+        assertEquals(Index.entries.size, Index.entries.map { it.permission.key }.distinct().size)
+    }
+
+    @Test fun mediaProjectionExcludesPrivateContentAndUsesCorrectUnits() {
+        fun sql(index: Index) = IndexRequest(index, 1001, 2001, "工作", 5, false).sql()
+        val photos = sql(Index.PHOTOS)
+        assertTrue(photos.contains("typeCom=1"))
+        assertTrue(photos.contains("(date_modifiedCom * 1000)>=1001"))
+        assertTrue(photos.contains("(date_modifiedCom * 1000)<2001"))
+        assertTrue(sql(Index.CALENDAR_TODOS).contains("CAST(startTimeCom AS INTEGER)>=1001"))
+        assertTrue(sql(Index.CALENDAR_TODOS).contains("AS TEXT)=CAST(startTimeCom AS TEXT)"))
+        assertEquals("indexed", Index.COLLECTIONS.timeBasis)
+        assertEquals("inferred_start", Index.DAILY_EVENTS.timeBasis)
+        for (index in Index.entries) {
+            val statement = sql(index)
+            for (field in listOf("absolutePathCom", "media_pathCom", "text_pathCom", "highlight", "ocrCom",
+                "memoryIdsCom", "uriCom", "locationCom")) assertFalse(statement.contains(field))
+        }
+    }
+
     @Test fun summaryRetainsPrecisionAndSeparatesTransferAndUnknownStatus() {
         val summary = billSummary(listOf(sample, sample, json("""{"amount":"0.10","type":"income"}"""),
             json("""{"amount":"1","type":"expenses","category":"Transfer"}"""),

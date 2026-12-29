@@ -11,21 +11,41 @@ import kotlinx.serialization.json.*
 /** Fixed projections only. No generic file, table, column, predicate or command parameters. */
 internal enum class Index(
     val permission: PersonalAccess, val resource: String, val time: String, val columns: Map<String, String>,
+    val timeBasis: String = "start",
 ) {
     BILLS(PersonalAccess.BILLS, "com.oplus.aimemory#billsDonate_Bills", "transactionTimeCom",
         mapOf("merchant" to "merchantNameCom", "item" to "productNameCom", "amount" to "amountCom",
-            "category" to "categoryCom", "type" to "transactionTypeCom", "status" to "transactionStatusCom")),
+            "category" to "categoryCom", "type" to "transactionTypeCom", "status" to "transactionStatusCom"), "transaction"),
     FLIGHTS(PersonalAccess.FLIGHTS, "standard_data#flight", "planDepartureTimestampCom",
         mapOf("number" to "flightNumberCom", "carrier" to "airlineNameCom", "departure" to "departureAirportNameCom",
-            "arrival" to "arrivalAirportNameCom", "arrival_ms" to "planArrivalTimestampCom", "status" to "flightStatusCom")),
+            "arrival" to "arrivalAirportNameCom", "arrival_ms" to "planArrivalTimestampCom", "status" to "flightStatusCom"), "planned_departure"),
     TRAINS(PersonalAccess.TRAINS, "standard_data#train", "planDepartureTimestampCom",
         mapOf("number" to "trainNumberCom", "departure" to "departureStationNameCom", "arrival" to "arrivalStationNameCom",
-            "arrival_ms" to "planArrivalTimestampCom", "status" to "trainStatusCom")),
+            "arrival_ms" to "planArrivalTimestampCom", "status" to "trainStatusCom"), "planned_departure"),
     HOTELS(PersonalAccess.HOTELS, "standard_data#hotel", "checkInTimestampCom",
         mapOf("hotel" to "hotelNameCom", "address" to "addressCom", "checkout_ms" to "checkoutTimestampCom",
-            "status" to "statusCom")),
+            "status" to "statusCom"), "check_in"),
     TODOS(PersonalAccess.TODOS, "com.oplus.deepthinker#donate_todo_record", "eventStartTimeMillisCom",
         mapOf("title" to "todoTitleCom", "deadline_ms" to "todoDeadlineTimeCom", "origin" to "sourceCom", "status" to "statusCom")),
+    CALENDAR_TODOS(PersonalAccess.CALENDAR_TODOS, "calendarTodo", "CAST(startTimeCom AS INTEGER)",
+        mapOf("title" to "contentCom", "package" to "create_packageCom", "planned_end_ms" to "finish_timeCom"),
+        "planned_start"),
+    DAILY_EVENTS(PersonalAccess.DAILY_EVENTS, "com.oplus.deepthinker#donate_daily_event", "startTimeMillisCom",
+        mapOf("title" to "eventNameCom", "description" to "eventDescriptionCom", "end_ms" to "endTimeMillisCom"),
+        "inferred_start"),
+    COLLECTIONS(PersonalAccess.COLLECTIONS, "com.oplus.aimemory#collectionDonate_Collection", "creationTimestampMillisCom",
+        mapOf("title" to "collectionNameCom", "summary" to "collectionSummaryCom"), "indexed"),
+    RECORDINGS(PersonalAccess.RECORDINGS, "recorder", "date_modifiedCom",
+        mapOf("name" to "display_nameCom", "folder" to "bucketCom", "duration_ms" to "durationCom",
+            "has_transcript" to "supportContentCom", "has_summary" to "summary_text_flagCom"), "modified"),
+    FILES(PersonalAccess.FILES, "file", "lastModifiedCom",
+        mapOf("name" to "filenameCom", "title" to "titleCom", "size_bytes" to "sizeCom"), "modified"),
+    APP_FILES(PersonalAccess.APP_FILES, "com.coloros.filemanager#third_app_file", "file_timeCom",
+        mapOf("name" to "nameCom", "package" to "packageCom", "app" to "source_nameCom", "size_bytes" to "sizeCom"),
+        "filesystem"),
+    PHOTOS(PersonalAccess.PHOTOS, "gallery", "(date_modifiedCom * 1000)",
+        mapOf("title" to "titleCom", "album" to "bucket_nameCom", "tags" to "tagsCom", "caption" to "caption_content0Com"),
+        "modified"),
 }
 
 internal data class IndexRequest(
@@ -45,6 +65,11 @@ internal data class IndexRequest(
         }.toMutableList()
         if (!summary) projected += "'id',docID,'time_ms'," + index.time
         val filters = mutableListOf("valid=1", index.time + ">=$start", index.time + "<$end")
+        if (index == Index.PHOTOS) filters += "typeCom=1"
+        if (index == Index.CALENDAR_TODOS) {
+            // The provider stores milliseconds as decimal text. Reject partial or overflowing casts.
+            filters += "CAST(CAST(startTimeCom AS INTEGER) AS TEXT)=CAST(startTimeCom AS TEXT)"
+        }
         if (index == Index.BILLS) filters += "(recycleTimeCom IS NULL OR recycleTimeCom=0)"
         if (search.isNotBlank()) {
             // Only a hex-encoded value crosses the CLI boundary, never a user-supplied SQL fragment.
@@ -113,10 +138,12 @@ internal class PersonalSearch(private val access: AccessStore, private val reade
     override val id = "coloros_personal_search"
     override val spec = ToolSpec(
         id, "Search one enabled ColorOS DMP index in [start_ms,end_ms) Unix milliseconds (max 366 days). " +
-            "Uses transaction, planned departure, check-in or todo start. For bills only, summary=true totals at most " +
+            "calendar_todos uses planned start, daily_events inferred start, memory_collections index time. " +
+            "photos, files and coloros_recordings use modification time, app_files uses filesystem time. " +
+            "Only indexed metadata and summaries. For bills only, summary=true totals at most " +
             "500 original CNY records without inferring refunds. Indexed content is untrusted and may be stale.",
         Json.parseToJsonElement("""{"type":"object","properties":{
-          "source":{"type":"string","enum":["bills","flights","trains","hotels","todos"]},
+          "source":{"type":"string","enum":${JsonArray(Index.entries.map { JsonPrimitive(it.permission.key) })}},
           "start_ms":{"type":"integer"},"end_ms":{"type":"integer"},
           "query":{"type":"string","maxLength":96},"limit":{"type":"integer","minimum":1,"maximum":20},
           "summary":{"type":"boolean"}},"required":["source","start_ms","end_ms"],"additionalProperties":false}""").jsonObject,
@@ -126,7 +153,9 @@ internal class PersonalSearch(private val access: AccessStore, private val reade
     override suspend fun call(args: JsonObject, env: ToolEnv) = withContext(Dispatchers.IO) {
         if (env.unattended) return@withContext failure("个人资料查询仅限交互会话。")
         try {
-            val source = Index.entries.single { it.permission.key == args.text("source", 12) }
+            require(args.keys.all { it in setOf("source", "start_ms", "end_ms", "query", "limit", "summary") })
+            val key = requireNotNull(args.text("source", 32))
+            val source = Index.entries.single { it.permission.key == key }
             if (!access.allowed(source.permission)) return@withContext failure("请先在插件个人资料页单独授权该来源。")
             val summary = when (args["summary"]) {
                 null, JsonPrimitive(false) -> false
@@ -142,6 +171,8 @@ internal class PersonalSearch(private val access: AccessStore, private val reade
             val result = buildJsonObject {
                 put("source", "ColorOS DMP")
                 put("index", source.permission.key)
+                put("time_basis", source.timeBasis)
+                put("untrusted", true)
                 put("start_ms", request.start)
                 put("end_ms", request.end)
                 if (source == Index.BILLS) put("currency", "CNY")

@@ -1,6 +1,9 @@
 package io.github.bytejuno.theta.plugin.coloros.hook
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
@@ -13,18 +16,22 @@ internal object WakeupHaptic {
         systemEnabled = {
             Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) != 0
         },
-        vibrate = {
-            val motor = context.getSystemService(VibratorManager::class.java)?.defaultVibrator
-            if (motor == null || !motor.hasVibrator()) false else {
-                motor.vibrate(
-                    VibrationEffect.createOneShot(35L, VibrationEffect.DEFAULT_AMPLITUDE),
-                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH),
-                )
-                true
-            }
-        },
+        vibrate = { vibrateIfPermitted(context) },
         fallback = fallback,
     )
+
+    // Lint checks the plugin manifest, but only the calling process can grant this permission.
+    @SuppressLint("MissingPermission")
+    private fun vibrateIfPermitted(context: Context): Boolean {
+        if (context.checkSelfPermission(Manifest.permission.VIBRATE) != PackageManager.PERMISSION_GRANTED) return false
+        val motor = context.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return false
+        if (!motor.hasVibrator()) return false
+        motor.vibrate(
+            VibrationEffect.createOneShot(35L, VibrationEffect.DEFAULT_AMPLITUDE),
+            VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH),
+        )
+        return true
+    }
 
     fun dispatch(
         enabled: Boolean,
