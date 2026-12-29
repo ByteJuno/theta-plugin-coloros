@@ -17,7 +17,7 @@ import java.util.Locale
  */
 object ColorOsSuiteConfig {
     const val PLUGIN_ID = "io.github.bytejuno.theta.plugin.coloros"
-    const val PLUGIN_VERSION = "1.4.0"
+    const val PLUGIN_VERSION = "1.5.0"
 
     const val THETA_PACKAGE = "io.github.bytejuno.thetacore"
     const val THETA_MAIN_ACTIVITY = "io.github.bytejuno.thetacore.MainActivity"
@@ -44,6 +44,7 @@ object ColorOsSuiteConfig {
     const val KEY_BREENO_MODE = "theta_coloros_breeno_mode"
     const val KEY_DIRECT_MODE = "theta_coloros_direct_mode"
     const val KEY_SYSUI_NAV_MODE = "theta_coloros_sysui_nav_mode"
+    const val KEY_CIRCLE_SEARCH = "theta_coloros_circle_search"
     const val KEY_SYSUI_HAPTIC = "theta_coloros_sysui_haptic"
     const val KEY_VDISPLAY_PATCH = "theta_coloros_vdisplay_patch"
     const val KEY_AIMEMORY_ENABLED = "theta_coloros_aimemory_enabled"
@@ -95,6 +96,7 @@ object ColorOsSuiteConfig {
         powerEnabled = parseEnabled(getSetting(KEY_POWER_MODE), true),
         breenoEnabled = parseEnabled(getSetting(KEY_BREENO_MODE), true),
         directEnabled = parseEnabled(getSetting(KEY_DIRECT_MODE), true),
+        circleSearch = getSetting(KEY_CIRCLE_SEARCH) == "1",
         sysuiNavEnabled = parseEnabled(getSetting(KEY_SYSUI_NAV_MODE), false),
         sysuiHaptic = parseEnabled(getSetting(KEY_SYSUI_HAPTIC), true),
         virtualDisplayPatchEnabled = parseEnabled(getSetting(KEY_VDISPLAY_PATCH), true),
@@ -168,6 +170,7 @@ data class ColorOsSuiteSettings(
     val breenoEnabled: Boolean = true,
     val directEnabled: Boolean = true,
     val sysuiNavEnabled: Boolean = false,
+    val circleSearch: Boolean = false,
     val sysuiHaptic: Boolean = true,
     val virtualDisplayPatchEnabled: Boolean = true,
     val aiMemoryEnabled: Boolean = true,
