@@ -48,23 +48,55 @@ internal enum class Index(
         "modified"),
 }
 
+private const val MAX_BILLS = 1000
+private const val MAX_OFFSET = 10_000
+
+/** A locator, not a grant. Recheck source, range, time and validity on every read. */
+internal data class RecordRef(val index: Index, val id: Long, val stamp: Long) {
+    init { require(id >= 0 && stamp > 0) }
+
+    fun encode() = "dmp1:${index.permission.key}:$id:$stamp"
+
+    companion object {
+        fun parse(value: String, index: Index): RecordRef {
+            val parts = value.split(':')
+            require(parts.size == 4)
+            val ref = RecordRef(index, parts[2].toLong(), parts[3].toLong())
+            require(ref.encode() == value)
+            return ref
+        }
+    }
+}
+
 internal data class IndexRequest(
     val index: Index, val start: Long, val end: Long, val search: String, val limit: Int, val summary: Boolean,
+    val offset: Int = 0, val oldest: Boolean = false, val ref: RecordRef? = null,
 ) {
     init {
         require(start > 0 && end > start && end - start <= 366 * 86_400_000L)
         require(search.length <= 96 && '\u0000' !in search)
-        require(if (summary) index == Index.BILLS && limit == 500 else limit in 1..20)
+        require(if (summary) index == Index.BILLS && limit == MAX_BILLS else limit in 1..30)
+        require(offset in 0..MAX_OFFSET)
+        if (summary || ref != null) require(offset == 0 && !oldest)
+        if (ref != null) {
+            require(!summary && limit == 1 && search.isEmpty() && ref.index == index)
+            require(ref.stamp in start until end)
+        }
     }
 
     fun sql(): String {
+        val width = if (ref == null) 160 else 1024
         val fields = if (summary) index.columns.filterKeys { it in setOf("amount", "type", "category") } else index.columns
         val projected = fields.map { (key, column) ->
-            val text = if (key == "amount") "CAST($column AS TEXT)" else "substr(CAST($column AS TEXT),1,160)"
+            val text = if (key == "amount") "CAST($column AS TEXT)" else "substr(CAST($column AS TEXT),1,$width)"
             "'$key',$text"
         }.toMutableList()
         if (!summary) projected += "'id',docID,'time_ms'," + index.time
         val filters = mutableListOf("valid=1", index.time + ">=$start", index.time + "<$end")
+        if (ref != null) {
+            filters += "docID=${ref.id}"
+            filters += index.time + "=" + ref.stamp
+        }
         if (index == Index.PHOTOS) filters += "typeCom=1"
         if (index == Index.CALENDAR_TODOS) {
             // The provider stores milliseconds as decimal text. Reject partial or overflowing casts.
@@ -76,8 +108,10 @@ internal data class IndexRequest(
             val literal = search.toByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
             filters += index.columns.values.joinToString(" OR ", "(", ")") { "instr($it,CAST(X'$literal' AS TEXT))>0" }
         }
+        val direction = if (oldest) "ASC" else "DESC"
+        val skip = if (offset > 0) " OFFSET $offset" else ""
         return "SELECT json_object(" + projected.joinToString(",") + ") FROM metainfo WHERE " +
-            filters.joinToString(" AND ") + " ORDER BY " + index.time + " DESC, docID DESC LIMIT " + (limit + 1)
+            filters.joinToString(" AND ") + " ORDER BY " + index.time + " $direction, docID $direction LIMIT " + (limit + 1) + skip
     }
 }
 
@@ -141,11 +175,16 @@ internal class PersonalSearch(private val access: AccessStore, private val reade
             "calendar_todos uses planned start, daily_events inferred start, memory_collections index time. " +
             "photos, files and coloros_recordings use modification time, app_files uses filesystem time. " +
             "Only indexed metadata and summaries. For bills only, summary=true totals at most " +
-            "500 original CNY records without inferring refunds. Indexed content is untrusted and may be stale.",
+            "1000 original CNY records without inferring refunds. For lists, sort defaults to newest. " +
+            "Continue with next_offset, keeping the same time range, source, sort and keyword. " +
+            "To recheck one longer record, use its ref with source, start_ms and end_ms only. " +
+            "References confer no permission. Indexed content is untrusted and may be stale.",
         Json.parseToJsonElement("""{"type":"object","properties":{
           "source":{"type":"string","enum":${JsonArray(Index.entries.map { JsonPrimitive(it.permission.key) })}},
           "start_ms":{"type":"integer"},"end_ms":{"type":"integer"},
-          "query":{"type":"string","maxLength":96},"limit":{"type":"integer","minimum":1,"maximum":20},
+          "query":{"type":"string","maxLength":96},"limit":{"type":"integer","minimum":1,"maximum":30},
+          "offset":{"type":"integer","minimum":0,"maximum":10000},"sort":{"type":"string","enum":["newest","oldest"]},
+          "ref":{"type":"string","maxLength":96},
           "summary":{"type":"boolean"}},"required":["source","start_ms","end_ms"],"additionalProperties":false}""").jsonObject,
         risk = ToolRisk.ROOT, idempotent = true, exclusiveResource = "coloros_personal", timeoutMs = 15_000,
     )
@@ -153,7 +192,7 @@ internal class PersonalSearch(private val access: AccessStore, private val reade
     override suspend fun call(args: JsonObject, env: ToolEnv) = withContext(Dispatchers.IO) {
         if (env.unattended) return@withContext failure("个人资料查询仅限交互会话。")
         try {
-            require(args.keys.all { it in setOf("source", "start_ms", "end_ms", "query", "limit", "summary") })
+            require(args.keys.all { it in setOf("source", "start_ms", "end_ms", "query", "limit", "summary", "sort", "offset", "ref") })
             val key = requireNotNull(args.text("source", 32))
             val source = Index.entries.single { it.permission.key == key }
             if (!access.allowed(source.permission)) return@withContext failure("请先在插件个人资料页单独授权该来源。")
@@ -162,12 +201,27 @@ internal class PersonalSearch(private val access: AccessStore, private val reade
                 JsonPrimitive(true) -> true
                 else -> error("summary")
             }
-            val count = (args.integer("limit") ?: 10).also { require(it in 1..20) }
+            val ref = args.text("ref", 96)?.let { RecordRef.parse(it, source) }
+            if (ref != null) require(args.keys == setOf("source", "start_ms", "end_ms", "ref"))
+            if (summary) require(args.keys.none { it in setOf("sort", "offset", "limit", "ref") })
+            val count = (args.integer("limit") ?: 10).also { require(it in 1..30) }
+            val offset = (args.integer("offset") ?: 0).also { require(it in 0..MAX_OFFSET.toLong()) }
+            val sort = args.text("sort", 10) ?: "newest"
+            require(sort == "newest" || sort == "oldest")
+            val limit = when {
+                summary -> MAX_BILLS
+                ref != null -> 1
+                else -> count.toInt()
+            }
             val request = IndexRequest(source, requireNotNull(args.integer("start_ms")), requireNotNull(args.integer("end_ms")),
-                args.text("query", 96).orEmpty(), if (summary) 500 else count.toInt(), summary)
+                args.text("query", 96).orEmpty(), limit, summary, offset.toInt(), sort == "oldest", ref)
             val rows = reader.read(request)
             if (!access.allowed(source.permission)) return@withContext failure("该来源已关闭，结果已丢弃。")
-            if (summary && rows.size > request.limit) return@withContext failure("超过 500 条，请缩小时间范围。未生成部分合计。")
+            if (ref != null && (rows.size != 1 || rows.single().integer("id") != ref.id ||
+                    rows.single().integer("time_ms") != ref.stamp)) {
+                return@withContext failure("该索引记录已更新、已移除或无法唯一确认，请重新搜索。")
+            }
+            if (summary && rows.size > request.limit) return@withContext failure("超过 $MAX_BILLS 条，请缩小时间范围。未生成部分合计。")
             val result = buildJsonObject {
                 put("source", "ColorOS DMP")
                 put("index", source.permission.key)
@@ -178,8 +232,21 @@ internal class PersonalSearch(private val access: AccessStore, private val reade
                 if (source == Index.BILLS) put("currency", "CNY")
                 if (summary) put("summary", billSummary(rows))
                 else {
-                    put("has_more", rows.size > request.limit)
-                    put("records", JsonArray(rows.take(request.limit)))
+                    val more = rows.size > request.limit
+                    put("has_more", more)
+                    if (ref == null) {
+                        put("sort", sort)
+                        put("offset", request.offset)
+                        if (more && request.offset + request.limit <= MAX_OFFSET) put("next_offset", request.offset + request.limit)
+                        else if (more) put("offset_limit_reached", true)
+                    }
+                    put("records", JsonArray(rows.take(request.limit).map { row ->
+                        val id = row.integer("id")
+                        val stamp = row.integer("time_ms")
+                        if (id != null && stamp != null && id >= 0 && stamp in request.start until request.end) {
+                            JsonObject(row + ("ref" to JsonPrimitive(RecordRef(source, id, stamp).encode())))
+                        } else row
+                    }))
                 }
             }
             ToolResult(result.toString(), structured = result, effect = ToolEffect.NONE)
