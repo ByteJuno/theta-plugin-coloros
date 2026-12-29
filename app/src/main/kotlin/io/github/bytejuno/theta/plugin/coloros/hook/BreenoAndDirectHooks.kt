@@ -188,9 +188,10 @@ internal object SystemUiAssistantHookPolicy {
 /**
  * Intercepts ColorOS SystemUI bottom-bar / corner assistant gestures (`AssistManager` entry points
  * and `NavBarHelper.startAssistant`) and wakes Theta with optional native ColorOS `VibrationHelper`
- * haptic feedback. Strictly wakes Theta — never Google/Gemini.
+ * haptic feedback. The optional long-press action is independent of the corner assistant.
  */
 internal object SystemUiNavAssistHook {
+    private val circleDebouncer = TriggerDebouncer(minIntervalMs = 700L)
     private const val OPLUS_VIBRATION_HELPER = "com.oplus.systemui.navigationbar.gesture.VibrationHelper"
     private val debouncer = TriggerDebouncer(minIntervalMs = 700L)
 
@@ -260,7 +261,16 @@ internal object SystemUiNavAssistHook {
             ?: (env.appContext as? Context)
             ?: return
         val cfg = ColorOsSuiteConfig.readFromResolver(context.contentResolver)
-        if (!cfg.sysuiNavEnabled) return
+        when (navigationAction(cfg, source)) {
+            NavigationAction.ORIGINAL -> return
+            NavigationAction.CIRCLE -> {
+                val launched = circleDebouncer.launch { ContextualSearch.start(context) }
+                if (launched) call.returnEarly(null)
+                else env.logDiagnostic("Contextual search unavailable; kept original navigation action")
+                return
+            }
+            NavigationAction.THETA -> Unit
+        }
         val bundle = args.firstOrNull { it is Bundle } as? Bundle
         val initialText = bundle?.getCharSequence(Intent.EXTRA_TEXT)?.take(4000)?.toString()?.takeIf { it.isNotBlank() }
         val handled = debouncer.launch {

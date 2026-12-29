@@ -1,6 +1,10 @@
 # ColorOS 深度集成套件 (`io.github.bytejuno.theta.plugin.coloros`)
 
-适用于 **Theta (API Level 2)** 的统一 ColorOS 深度 Hook 与系统集成插件（Hybrid Dex + Multi-Target Hook APK），合并并升级原 `coloroswakeup`，覆盖 ColorOS 生态的本地深度适配（不含 Google / Gemini 唤醒）。
+适用于 **Theta (API Level 2)** 的统一 ColorOS 深度 Hook 与系统集成插件（Hybrid Dex + Multi-Target Hook APK），合并并升级原 `coloroswakeup`，覆盖 ColorOS 生态的本地深度适配。
+
+## 1.5.0 导航条长按
+
+在「唤醒与快捷手势」独立开启「长按导航条使用 Google 一圈即搜」。默认关闭，只处理 SystemUI 的导航条长按识屏回调。底角助手手势继续跟随 Theta 唤醒开关。需在系统中启用 Google 应用，系统识屏服务应配置为 Google 且授权 SystemUI 使用，系统可能向 Google 提供屏幕内容。插件不读取屏幕、不转发助手文本，也不更改默认助理。未检测到 Google 入口、系统拒绝调用或服务接口不兼容时保留原长按操作。系统接受请求不代表界面一定出现，请在目标 ROM 上确认。
 
 ## 1.4.0 系统闹钟
 

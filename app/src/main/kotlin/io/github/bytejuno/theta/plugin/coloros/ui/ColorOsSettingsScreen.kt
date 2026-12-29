@@ -117,6 +117,7 @@ internal fun ColorOsSettingsScreen(
             ColorOsSuiteConfig.KEY_BREENO_MODE,
             ColorOsSuiteConfig.KEY_DIRECT_MODE,
             ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE,
+            ColorOsSuiteConfig.KEY_CIRCLE_SEARCH,
             ColorOsSuiteConfig.KEY_SYSUI_HAPTIC,
             ColorOsSuiteConfig.KEY_VDISPLAY_PATCH,
             ColorOsSuiteConfig.KEY_AIMEMORY_ENABLED,
@@ -240,6 +241,11 @@ internal fun ColorOsSettingsScreen(
                         it.copy(directEnabled = enabled)
                     }
                 },
+                onSetCircleSearch = { enabled ->
+                    writeSetting(ColorOsSuiteConfig.KEY_CIRCLE_SEARCH, if (enabled) "1" else "0", "Google 一圈即搜") {
+                        it.copy(circleSearch = enabled)
+                    }
+                },
                 onSetSysuiNav = { enabled ->
                     writeSetting(ColorOsSuiteConfig.KEY_SYSUI_NAV_MODE, if (enabled) "1" else "0", "导航栏手势唤醒") {
                         it.copy(sysuiNavEnabled = enabled)
@@ -355,7 +361,7 @@ private fun HomeDashboardPage(
         settings.powerEnabled && !thetaPowerActive,
         settings.breenoEnabled,
         settings.directEnabled,
-        settings.sysuiNavEnabled,
+        settings.sysuiNavEnabled || settings.circleSearch,
     ).count { it }
 
     ThetaSettingsPage(
@@ -491,6 +497,7 @@ private fun WakeupSubPage(
     onSetBreeno: (Boolean) -> Unit,
     onSetDirect: (Boolean) -> Unit,
     onSetSysuiNav: (Boolean) -> Unit,
+    onSetCircleSearch: (Boolean) -> Unit,
     onSetSysuiHaptic: (Boolean) -> Unit,
     onTestWakeup: () -> Unit,
 ) {
@@ -534,9 +541,18 @@ private fun WakeupSubPage(
             ThetaDivider()
             ThetaSwitchRow(
                 title = "导航栏手势唤醒",
-                subtitle = "接管导航条长按识屏及底角助手手势唤起 Theta",
+                subtitle = if (settings.circleSearch) "底角助手手势唤起 Theta，长按导航条交给 Google"
+                    else "接管导航条长按识屏及底角助手手势唤起 Theta",
                 checked = settings.sysuiNavEnabled,
                 onCheckedChange = onSetSysuiNav,
+                enabled = !busy,
+            )
+            ThetaDivider()
+            ThetaSwitchRow(
+                title = "长按导航条使用 Google 一圈即搜",
+                subtitle = "系统可能将屏幕内容提供给 Google。需要 Google 应用和系统识屏服务，不可用时保留原操作。",
+                checked = settings.circleSearch,
+                onCheckedChange = onSetCircleSearch,
                 enabled = !busy,
             )
         }
