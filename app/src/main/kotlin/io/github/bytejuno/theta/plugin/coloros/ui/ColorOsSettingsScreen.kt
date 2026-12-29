@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import io.github.bytejuno.theta.plugin.coloros.personal.AccessStore
+import io.github.bytejuno.theta.plugin.coloros.personal.PersonalAccess
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -274,6 +276,7 @@ internal fun ColorOsSettingsScreen(
                 },
             )
             ColorOsRoute.AI_MEMORY -> AiMemorySubPage(
+                context = context,
                 settings = settings,
                 busy = busy,
                 notice = notice,
@@ -452,11 +455,11 @@ private fun HomeDashboardPage(
             )
             ThetaDivider()
             ThetaLinkRow(
-                title = "ColorOS 闪记 / AI 记忆库",
-                summary = "向 Theta Agent 开放只读闪记检索工具",
+                title = "闪记与个人资料",
+                summary = "小布闪记、便签、账单与行程",
                 trailingContent = {
                     ValueTrailing(
-                        flagLabel(settings.aiMemoryEnabled),
+                        "闪记" + flagLabel(settings.aiMemoryEnabled),
                         if (settings.aiMemoryEnabled) tokens.primary else tokens.onSurfaceVariant,
                     )
                 },
@@ -604,6 +607,7 @@ private fun SystemGuardsSubPage(
 
 @Composable
 private fun AiMemorySubPage(
+    context: PluginContext,
     settings: ColorOsSuiteSettings,
     busy: Boolean,
     notice: String?,
@@ -614,7 +618,7 @@ private fun AiMemorySubPage(
     onSetEnabled: (Boolean) -> Unit,
     onProbe: () -> Unit,
 ) {
-    ThetaSettingsPage(title = "ColorOS 闪记 / AI 记忆库", onBack = onBack) {
+    ThetaSettingsPage(title = "闪记与个人资料", onBack = onBack) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let { FeedbackStrip(it, isError = noticeError) }
 
@@ -641,6 +645,7 @@ private fun AiMemorySubPage(
             FeedbackStrip(msg, isError = !probeOk)
         }
 
+        PersonalAccessRows(context)
         ThetaHintText("安全边界：小布记忆内的 DataShareProvider 桥接仅放行 Root 与 Theta 自身 UID，所有 SQL 查询严格只读并限制返回大小。")
     }
 }
@@ -871,4 +876,47 @@ private fun stateShortLabel(state: HookRuntimeState): String = when (state) {
     HookRuntimeState.QUARANTINED -> "已隔离"
     HookRuntimeState.ERROR -> "异常"
     HookRuntimeState.UNKNOWN -> "未知"
+}
+
+@Composable
+private fun PersonalAccessRows(context: PluginContext) {
+    val access = remember(context) { AccessStore(context.prefs) }
+    val scope = rememberCoroutineScope()
+    var enabled by remember { mutableStateOf<Set<PersonalAccess>>(emptySet()) }
+    var pending by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    suspend fun refresh(change: Pair<PersonalAccess, Boolean>? = null) {
+        try {
+            enabled = withContext(Dispatchers.IO) {
+                if (change != null) access.toggle(change.first, change.second)
+                PersonalAccess.entries.filterTo(mutableSetOf(), access::allowed)
+            }
+            failed = false
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { failed = true }
+        finally { pending = false }
+    }
+    LaunchedEffect(access) { refresh() }
+
+    ThetaSectionTitle("个人资料")
+    ThetaHintText("默认全部关闭。查询内容会进入会话并可能发送给当前模型。关闭开关不会删除已有对话。")
+    if (failed) FeedbackStrip("读取或保存授权失败，请返回后重试。", isError = true)
+    PersonalAccess.entries.forEach { key ->
+        if (key == PersonalAccess.BILLS) {
+            ThetaSectionTitle("系统数据索引 · DMP")
+            ThetaHintText("开启即允许通过 Root 只读查询当前用户的对应索引。需要支持 JSON 的 sqlite3。索引可能延迟或缺失。")
+        }
+        ThetaCard {
+            ThetaSwitchRow(
+                title = key.label,
+                subtitle = key.hint,
+                checked = key in enabled,
+                enabled = !pending && !failed && (key != PersonalAccess.NOTES_WRITE || PersonalAccess.NOTES in enabled),
+                onCheckedChange = { value ->
+                    pending = true
+                    scope.launch { refresh(key to value) }
+                },
+            )
+        }
+    }
 }

@@ -97,8 +97,8 @@ android {
         applicationId = "io.github.bytejuno.theta.plugin.coloros"
         minSdk = 33
         targetSdk = 37
-        versionCode = 9
-        versionName = "1.2.0"
+        versionCode = 10
+        versionName = "1.3.0"
     }
 
     signingConfigs {
