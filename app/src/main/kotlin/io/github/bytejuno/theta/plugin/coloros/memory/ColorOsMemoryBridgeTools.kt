@@ -136,7 +136,7 @@ internal class ColorOsMemorySearchTool(
     override val id = "coloros_memory_search"
     override val spec = ToolSpec(
         name = id,
-        description = "Search or list ColorOS AI Memory (闪记 / 小布记忆) notes, OCR captures, summaries, and saved places on this ColorOS device. Read-only.",
+        description = "Search or list ColorOS AI Memory (闪记 / 小布记忆) notes, OCR captures, summaries, and saved places on this ColorOS device. Read-only. brief_summaries accepts no filters and returns up to five short title/summary excerpts.",
         inputSchema = buildJsonObject {
             put("type", "object")
             put("additionalProperties", false)
@@ -147,6 +147,7 @@ internal class ColorOsMemorySearchTool(
                         add(ColorOsMemoryQueryEngine.OP_SEARCH_MEMORIES)
                         add(ColorOsMemoryQueryEngine.OP_RECENT_MEMORIES)
                         add(ColorOsMemoryQueryEngine.OP_SEARCH_PLACES)
+                        add(ColorOsMemoryQueryEngine.OP_BRIEF_SUMMARIES)
                     }
                 }
                 putJsonObject("query") { put("type", "string"); put("maxLength", 200) }
@@ -168,6 +169,7 @@ internal class ColorOsMemorySearchTool(
                 ColorOsMemoryQueryEngine.OP_SEARCH_MEMORIES,
                 ColorOsMemoryQueryEngine.OP_RECENT_MEMORIES,
                 ColorOsMemoryQueryEngine.OP_SEARCH_PLACES,
+                ColorOsMemoryQueryEngine.OP_BRIEF_SUMMARIES,
             )
         ) {
             return fail("INVALID_ARGUMENT", "Unsupported action '$action'.")
