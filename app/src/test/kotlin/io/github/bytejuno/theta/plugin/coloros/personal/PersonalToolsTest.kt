@@ -17,13 +17,21 @@ class PersonalToolsTest {
     private val access = AccessStore(prefs)
     private val id = "e3678d52-f0cd-4edb-bc97-27aa7deb71e7"
     private var record: Note? = Note(id, "Title", "Hello", 5)
+    private var pageRows: List<Note>? = null
     private var reads = 0
     private var changes = 0
     private var ignoreWrites = false
     private val notes = object : NoteStore {
-        override fun find(id: String?, query: String, limit: Int): List<Note> {
+        override fun find(request: NoteRequest): List<Note> {
             reads++
-            return listOfNotNull(record).filter { (id == null || it.id == id) && query in it.body }.take(limit)
+            val byTime = compareBy<Note> { it.modified }
+            val order = if (request.oldest) byTime else byTime.reversed()
+            return (pageRows ?: listOfNotNull(record)).filter {
+                (request.id == null || it.id == request.id) &&
+                    (request.query in it.body || request.query in it.title) &&
+                    (request.start == null || it.modified >= request.start) &&
+                    (request.end == null || it.modified < request.end)
+            }.sortedWith(order.thenBy { it.id }).drop(request.offset).take(request.limit)
         }
         override fun create(title: String, body: String): String {
             changes++
@@ -61,6 +69,51 @@ class PersonalToolsTest {
         assertFalse(access.allowed(PersonalAccess.NOTES_WRITE))
         assertTrue(read.call(json("{}"), env(true)).isError)
         assertEquals(0, reads)
+    }
+
+    @Test fun notePagesUseLiteralBoundValuesAndStableModificationOrder() = runBlocking {
+        enableNotes()
+        val filter = json("""{"start_ms":5,"end_ms":8,"query":"%_","sort":"oldest","limit":2}""")
+        val request = NoteRequest.parse(filter)
+        val (where, args) = request.selection()
+        assertEquals("deleted=0 AND recycle_time=0 AND (instr(raw_title,?)>0 OR instr(raw_text,?)>0) AND update_time>=? AND update_time<?", where)
+        assertEquals(listOf("%_", "%_", "5", "8"), args)
+        assertEquals("update_time ASC, local_id ASC", request.order)
+        assertEquals("update_time DESC, local_id ASC", NoteRequest.parse(json("{}")).order)
+        pageRows = listOf(4, 5, 5, 7, 8).mapIndexed { n, ms -> Note("id-$n", "%_", "row-$n", ms.toLong()) }.reversed()
+        suspend fun page(input: JsonObject) = requireNotNull(read.call(input, env()).structured).jsonObject
+        fun ids(output: JsonObject) = output.getValue("notes").jsonArray.map { it.jsonObject.getValue("note_id").jsonPrimitive.content }
+        val first = page(filter)
+        assertEquals(listOf("id-1", "id-2"), ids(first))
+        assertEquals(2, first.getValue("next_offset").jsonPrimitive.int)
+        assertFalse(first.toString().contains("row-3"))
+        val last = page(JsonObject(filter + ("offset" to first.getValue("next_offset"))))
+        assertEquals(listOf("id-3"), ids(last))
+        assertFalse(last.getValue("more").jsonPrimitive.boolean)
+        assertFalse("next_offset" in last)
+        assertEquals(listOf("id-3", "id-1"), ids(page(JsonObject(filter - "sort"))))
+    }
+
+    @Test fun invalidNoteWindowsAndMixedDetailQueriesNeverReachTheProvider() = runBlocking {
+        enableNotes()
+        for (bad in listOf("""{"offset":-1}""", """{"offset":10001}""", """{"offset":4294967296}""",
+            """{"start_ms":5,"end_ms":5}""", """{"start_ms":-1}""", """{"end_ms":0}""",
+            """{"sort":"random"}""", """{"note_id":"$id","offset":0}""", """{"limit":31}""")) {
+            assertTrue(bad, read.call(json(bad), env()).isError)
+        }
+        assertEquals(0, reads)
+    }
+
+    @Test fun thirtyNotesReturnOnlyTheRequestedPageAndRespectOffsetCap() = runBlocking {
+        enableNotes()
+        pageRows = List(10_031) { i -> Note("id-$i", "x".repeat(199) + "😀", "y".repeat(319) + "😀", i.toLong()) }
+        val page = requireNotNull(read.call(json("""{"offset":10000,"limit":30}"""), env()).structured).jsonObject
+        assertTrue(page.getValue("more").jsonPrimitive.boolean)
+        assertFalse("next_offset" in page)
+        val notes = page.getValue("notes").jsonArray
+        assertEquals(30, notes.size)
+        assertEquals(199, notes.first().jsonObject.getValue("title").jsonPrimitive.content.length)
+        assertEquals(319, notes.first().jsonObject.getValue("content").jsonPrimitive.content.length)
     }
 
     @Test fun searchTruncatesButDetailHasOriginalContentAndVersion() = runBlocking {
