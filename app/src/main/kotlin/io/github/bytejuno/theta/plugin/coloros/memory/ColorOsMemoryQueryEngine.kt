@@ -18,6 +18,7 @@ object ColorOsMemoryQueryEngine {
     const val OP_SEARCH_MEMORIES = "search_memories"
     const val OP_RECENT_MEMORIES = "recent_memories"
     const val OP_GET_MEMORY = "get_memory"
+    const val OP_BRIEF_SUMMARIES = "brief_summaries"
     const val OP_SEARCH_PLACES = "search_places"
 
     private const val MAX_LIMIT = 30
@@ -52,6 +53,7 @@ object ColorOsMemoryQueryEngine {
         val keys = when (op) {
             OP_SEARCH_MEMORIES, OP_RECENT_MEMORIES -> setOf("limit", "query", "memory_type")
             OP_SEARCH_PLACES -> setOf("limit", "query")
+            OP_BRIEF_SUMMARIES -> emptySet()
             OP_GET_MEMORY -> setOf("memory_id")
             else -> return false
         }
@@ -99,6 +101,7 @@ object ColorOsMemoryQueryEngine {
             val result = when (operation) {
                 OP_SEARCH_MEMORIES -> searchMemories(database, args)
                 OP_RECENT_MEMORIES -> searchMemories(database, args)
+                OP_BRIEF_SUMMARIES -> briefSummaries(database)
                 OP_GET_MEMORY -> getMemory(database, args)
                 OP_SEARCH_PLACES -> searchPlaces(database, args)
                 else -> errorJson("UNSUPPORTED_OP", "Unsupported operation: $operation")
@@ -112,6 +115,40 @@ object ColorOsMemoryQueryEngine {
             errorJson("QUERY_ERROR", "Memory query failed.")
         }
     }
+
+    /** Fixed projection for opt-in briefings. Never fall back to a full memory row or OCR. */
+    private fun briefSummaries(db: ReadOnlyQueryDatabase): String {
+        val columns = tableColumns(db, "memories")
+        val fields = listOf("title", "summary", "data_abstract").filter { it in columns }
+        val order = listOf("created_time", "update_time", "create_time", "start_time", "id")
+            .firstOrNull { it in columns }
+        if (fields.isEmpty() || order == null) {
+            return errorJson("SCHEMA_EMPTY", "Recent memory summaries are unavailable.")
+        }
+        val projection = fields.joinToString(", ") { "substr(" + quoteIdentifier(it) + ", 1, 160)" }
+        val filters = active(columns, "memories")
+        val where = if (filters.isEmpty()) "" else filters.joinToString(" AND ", " WHERE ")
+        val sql = "SELECT $projection FROM memories$where ORDER BY " + quoteIdentifier(order) + " DESC LIMIT 5"
+        val lines = linkedSetOf<String>()
+        db.rawQuery(sql, null).use { cursor ->
+            var remaining = 5
+            while (remaining-- > 0 && cursor.moveToNext()) {
+                fun value(name: String): String {
+                    val i = fields.indexOf(name)
+                    if (i < 0 || cursor.getType(i) != Cursor.FIELD_TYPE_STRING) return ""
+                    return cursor.getString(i).orEmpty().take(320).replace(WHITESPACE, " ").trim()
+                }
+                val title = value("title")
+                val summary = value("summary").ifBlank { value("data_abstract") }
+                val line = listOf(title, summary).filter(String::isNotEmpty).distinct()
+                    .joinToString("：").take(160).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
+                if (line.isNotEmpty()) lines.add(line)
+            }
+        }
+        return JSONObject().put("ok", true).put("count", lines.size).put("summaries", JSONArray(lines)).toString()
+    }
+
+    private val WHITESPACE = Regex("[\\s\\p{Z}\\p{Cc}]+")
 
     private fun searchMemories(db: ReadOnlyQueryDatabase, args: JSONObject): String {
         val query = args.optString("query", "").trim()

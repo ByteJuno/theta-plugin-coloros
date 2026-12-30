@@ -64,6 +64,60 @@ class MemoryQueryTest {
         assertEquals(listOf("123"), params)
     }
 
+    @Test fun briefSummariesReadOnlyFiveTitlesAndAbstractsInsideBridge() {
+        var pos = -1
+        val rows = listOf(
+            listOf("  计划\n A  ", "", "周五\t集合"),
+            listOf("Title", "Summary", "Unused"),
+            listOf("", "x".repeat(159) + "😀", ""),
+            listOf("Title", "Summary", "Unused"),
+            listOf("相同", "相同", ""),
+            listOf("sixth", "", ""),
+        )
+        val cursor = Proxy.newProxyInstance(Cursor::class.java.classLoader, arrayOf(Cursor::class.java)) { _, method, args ->
+            when (method.name) {
+                "moveToNext" -> ++pos < rows.size
+                "getString" -> rows[pos][args[0] as Int]
+                "getType" -> Cursor.FIELD_TYPE_STRING
+                "close" -> null
+                else -> error(method.name)
+            }
+        } as Cursor
+        val db = ReadOnlyQueryDatabase { sql, _ ->
+            if (sql.startsWith("PRAGMA")) names("title", "content", "summary", "data_abstract", "ocr_entity",
+                "created_time", "id", "deleted", "recycle_time", "notes", "location")
+            else {
+                assertTrue(sql, sql.endsWith("ORDER BY \"created_time\" DESC LIMIT 5"))
+                assertTrue(sql, "deleted" in sql && "recycle_time" in sql)
+                assertTrue(sql, listOf("content", "ocr_entity", "notes", "location", "id", "*").none { it in sql })
+                assertEquals(3, Regex("substr").findAll(sql).count())
+                cursor
+            }
+        }
+        val response = JSONObject(Engine.execute(db, Engine.OP_BRIEF_SUMMARIES, JSONObject()))
+        assertTrue(response.getBoolean("ok"))
+        assertEquals(setOf("ok", "count", "summaries"), response.keys().asSequence().toSet())
+        assertEquals(4, response.getInt("count"))
+        val items = response.getJSONArray("summaries")
+        assertEquals(listOf("计划 A：周五 集合", "Title：Summary", "x".repeat(159), "相同"),
+            (0 until items.length()).map { items.getString(it) })
+    }
+
+    @Test fun briefSummariesRejectFiltersAndDoNotFallBackToFullText() {
+        for (key in listOf("query", "limit", "memory_type", "memory_id")) {
+            val response = Engine.execute(ReadOnlyQueryDatabase { sql, _ -> error(sql) },
+                Engine.OP_BRIEF_SUMMARIES, JSONObject().put(key, if (key == "limit") 5 else "a"))
+            assertEquals("INVALID_ARGUMENT", JSONObject(response).getString("code"))
+        }
+        for (schema in listOf(listOf("content", "id"), listOf("title", "content"))) {
+            val response = Engine.execute(ReadOnlyQueryDatabase { sql, _ ->
+                assertTrue(sql, sql.startsWith("PRAGMA"))
+                names(*schema.toTypedArray())
+            }, Engine.OP_BRIEF_SUMMARIES, JSONObject())
+            assertEquals("SCHEMA_EMPTY", JSONObject(response).getString("code"))
+        }
+    }
+
     @Test fun unsupportedFiltersNeverReturnUnfilteredResults() {
         val db = ReadOnlyQueryDatabase { sql, _ ->
             when {
