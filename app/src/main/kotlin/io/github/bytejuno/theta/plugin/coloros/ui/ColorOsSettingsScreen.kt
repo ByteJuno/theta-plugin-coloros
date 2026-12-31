@@ -4,7 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,10 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import io.github.bytejuno.theta.plugin.coloros.personal.AccessStore
-import io.github.bytejuno.theta.plugin.coloros.personal.PersonalAccess
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +46,8 @@ import io.github.bytejuno.theta.plugin.coloros.ColorOsSuiteSettings
 import io.github.bytejuno.theta.plugin.coloros.colorOsUiTr
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryBridgeClient
 import io.github.bytejuno.theta.plugin.coloros.memory.ColorOsMemoryQueryEngine
+import io.github.bytejuno.theta.plugin.coloros.personal.AccessStore
+import io.github.bytejuno.theta.plugin.coloros.personal.PersonalAccess
 import io.github.bytejuno.thetacore.sdk.HookRuntimeState
 import io.github.bytejuno.thetacore.sdk.HookSlotStatus
 import io.github.bytejuno.thetacore.sdk.PluginContext
@@ -245,7 +251,7 @@ internal fun ColorOsSettingsScreen(
         refreshAll(showFeedback = false)
     }
 
-    Crossfade(targetState = route, label = "coloros_route") { current ->
+    PluginPage(route) { current ->
         when (current) {
             ColorOsRoute.HOME -> HomeDashboardPage(
                 settings = settings,
@@ -469,41 +475,27 @@ private fun HomeDashboardPage(
             )
         }
 
-        // Hero status card
-        ThetaCard {
+        ThetaCard(Modifier.animateContentSize(tween(if (tokens.isHyper) 220 else 200))) {
             Column(
                 Modifier.fillMaxWidth().padding(tokens.pageInset),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        ThetaText(
-                            text = when {
-                                activeCount == total -> colorOsUiTr("全部作用域已激活", "All scopes active")
-                                activeCount > 0 -> colorOsUiTr("部分作用域运行中", "Some scopes active")
-                                else -> colorOsUiTr("尚未激活作用域", "No active scopes")
-                            },
-                            role = ThetaTextRole.TITLE_LARGE,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        ThetaText(
-                            text = if (isZh) "已就绪 $activeCount / $total 个 LSPosed 槽位"
-                            else "$activeCount / $total LSPosed slots ready",
-                            role = ThetaTextRole.BODY_SMALL,
-                            color = tokens.onSurfaceVariant,
-                        )
-                    }
-                    ThetaStatusBadge(
-                        label = if (isZh) "$activeCount/$total 在线" else "$activeCount/$total active",
-                        positive = activeCount > 0,
-                    )
-                }
+                ThetaText(
+                    text = when {
+                        activeCount == total -> colorOsUiTr("全部作用域已激活", "All scopes active")
+                        activeCount > 0 -> colorOsUiTr("部分作用域运行中", "Some scopes active")
+                        else -> colorOsUiTr("尚未激活作用域", "No active scopes")
+                    },
+                    role = ThetaTextRole.TITLE_LARGE,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                ThetaText(
+                    text = if (isZh) "已就绪 $activeCount / $total 个 LSPosed 槽位"
+                    else "$activeCount / $total LSPosed slots ready",
+                    role = ThetaTextRole.BODY_SMALL,
+                    color = if (activeCount > 0) tokens.primary else tokens.onSurfaceVariant,
+                )
 
-                // Clean compact dot chips for the 5 scopes
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -518,23 +510,20 @@ private fun HomeDashboardPage(
                     }
                 }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                PluginActions {
                     ThetaTonalButton(
                         onClick = onRefresh,
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        ThetaText(colorOsUiTr("刷新运行态", "Refresh status"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ThetaText(colorOsUiTr("刷新运行态", "Refresh status"))
                     }
                     ThetaSecondaryButton(
                         onClick = { onNavigate(ColorOsRoute.DIAGNOSTICS) },
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        ThetaText(colorOsUiTr("作用域诊断", "Diagnostics"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ThetaText(colorOsUiTr("作用域诊断", "Diagnostics"))
                     }
                 }
             }
@@ -543,6 +532,7 @@ private fun HomeDashboardPage(
         ThetaSectionTitle(colorOsUiTr("功能模块", "Modules"))
         ThetaCard {
             ThetaLinkRow(
+                leadingContent = { PluginGlyph(ModuleIcon.WAKE) },
                 title = colorOsUiTr("唤醒与快捷手势", "Wakeup & gestures"),
                 summary = colorOsUiTr("电源键、小布语音、识屏直达与导航栏手势", "Power key, Breeno voice, Direct capture & navigation bar"),
                 trailingContent = {
@@ -555,6 +545,7 @@ private fun HomeDashboardPage(
             )
             ThetaDivider()
             ThetaLinkRow(
+                leadingContent = { PluginGlyph(ModuleIcon.DISPLAY) },
                 title = colorOsUiTr("后台虚拟屏兼容补丁", "Virtual display patch"),
                 summary = colorOsUiTr("保留后台任务触控与内容隔离标志", "Preserves background task touch & content isolation flags"),
                 trailingContent = {
@@ -567,6 +558,7 @@ private fun HomeDashboardPage(
             )
             ThetaDivider()
             ThetaLinkRow(
+                leadingContent = { PluginGlyph(ModuleIcon.MEMORY) },
                 title = colorOsUiTr("闪记与个人资料", "AI Memory & personal"),
                 summary = colorOsUiTr("小布闪记、便签、账单与行程", "ColorOS AI Memory, notes, bills & trips"),
                 trailingContent = {
@@ -579,6 +571,7 @@ private fun HomeDashboardPage(
             )
             ThetaDivider()
             ThetaLinkRow(
+                leadingContent = { PluginGlyph(ModuleIcon.STATUS) },
                 title = colorOsUiTr("LSPosed 作用域与实时日志", "LSPosed scopes & logs"),
                 summary = colorOsUiTr("逐槽位查看运行版本、进程 PID 与错误日志", "Inspect loaded version, PID & error logs per scope"),
                 onClick = { onNavigate(ColorOsRoute.DIAGNOSTICS) },
@@ -693,16 +686,13 @@ private fun WakeupSubPage(
         }
 
         ThetaSectionTitle(colorOsUiTr("快速自检", "Quick check"))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        PluginActions {
             ThetaPrimaryButton(
                 onClick = onTestWakeup,
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
             ) {
-                ThetaText(colorOsUiTr("测试唤醒入口", "Test wake"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ThetaText(colorOsUiTr("测试唤醒入口", "Test wake"))
             }
             ThetaSecondaryButton(
                 onClick = {
@@ -711,7 +701,7 @@ private fun WakeupSubPage(
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
             ) {
-                ThetaText(colorOsUiTr("测试长按触感", "Test haptic"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ThetaText(colorOsUiTr("测试长按触感", "Test haptic"))
             }
         }
         ThetaHintText(
@@ -899,10 +889,7 @@ private fun DiagnosticsSubPage(
                     }
 
                     if (logs.isNotEmpty()) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        PluginActions {
                             ThetaSecondaryButton(
                                 onClick = {
                                     expandedTargets = if (target in expandedTargets) expandedTargets - target else expandedTargets + target
@@ -912,8 +899,6 @@ private fun DiagnosticsSubPage(
                                 ThetaText(
                                     if (showLogs) colorOsUiTr("收起日志", "Hide logs")
                                     else (if (isZh) "查看日志 (${logs.size})" else "View logs (${logs.size})"),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (showLogs) {
@@ -921,15 +906,19 @@ private fun DiagnosticsSubPage(
                                     onClick = { onCopyLogs(shortName, logs.joinToString("\n")) },
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    ThetaText(colorOsUiTr("复制日志", "Copy logs"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    ThetaText(colorOsUiTr("复制日志", "Copy logs"))
                                 }
                             }
                         }
-                        if (showLogs) {
+                        AnimatedVisibility(
+                            visible = showLogs,
+                            enter = expandVertically(tween(if (tokens.isHyper) 220 else 200)) + fadeIn(tween(160)),
+                            exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(tokens.cardShape)
                                     .background(tokens.surfaceContainer)
                                     .padding(10.dp),
                             ) {
@@ -970,7 +959,7 @@ private fun ScopeStatusPill(label: String, active: Boolean, error: Boolean) {
     Row(
         modifier = Modifier
             .clip(tokens.statusShape)
-            .background(bgColor)
+            .background(animateColorAsState(bgColor, tween(160), label = "scope").value)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -995,7 +984,7 @@ private fun FeedbackStrip(message: String, isError: Boolean) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(tokens.cardShape)
-            .background(bg)
+            .background(animateColorAsState(bg, tween(160), label = "feedback").value)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1022,11 +1011,7 @@ private fun ValueTrailing(text: String, color: Color) {
             color = color,
             maxLines = 1,
         )
-        ThetaText(
-            text = "›",
-            role = ThetaTextRole.TITLE_MEDIUM,
-            color = ThetaUi.tokens.onSurfaceVariant.copy(alpha = 0.6f),
-        )
+        PluginGlyph(ModuleIcon.NEXT, ThetaUi.tokens.onSurfaceVariant, 16.dp)
     }
 }
 
