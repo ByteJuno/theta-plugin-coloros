@@ -15,6 +15,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -34,7 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -461,7 +462,7 @@ private fun HomeDashboardPage(
     ).count { it }
 
     ThetaSettingsPage(
-        title = colorOsUiTr("ColorOS 深度集成套件", "ColorOS Deep Integration Suite"),
+        title = colorOsUiTr("ColorOS 集成", "ColorOS integration"),
     ) {
         if (busy) ThetaLinearProgress(Modifier.fillMaxWidth())
         notice?.let { FeedbackStrip(it, isError = noticeError) }
@@ -531,42 +532,30 @@ private fun HomeDashboardPage(
 
         ThetaSectionTitle(colorOsUiTr("功能模块", "Modules"))
         ThetaCard {
-            ThetaLinkRow(
-                leadingContent = { PluginGlyph(ModuleIcon.WAKE) },
+            ModuleLink(
+                icon = ModuleIcon.WAKE,
                 title = colorOsUiTr("唤醒与快捷手势", "Wakeup & gestures"),
-                summary = colorOsUiTr("电源键、小布语音、识屏直达与导航栏手势", "Power key, Breeno voice, Direct capture & navigation bar"),
-                trailingContent = {
-                    ValueTrailing(
-                        if (isZh) "$enabledWakeups / 4 开启" else "$enabledWakeups / 4 on",
-                        if (enabledWakeups > 0) tokens.primary else tokens.onSurfaceVariant,
-                    )
-                },
+                summary = colorOsUiTr("电源键、小布、识屏与导航", "Power, Breeno, search & gestures"),
+                status = if (isZh) "$enabledWakeups / 4 开启" else "$enabledWakeups / 4 on",
+                active = enabledWakeups > 0,
                 onClick = { onNavigate(ColorOsRoute.WAKEUP) },
             )
             ThetaDivider()
-            ThetaLinkRow(
-                leadingContent = { PluginGlyph(ModuleIcon.DISPLAY) },
+            ModuleLink(
+                icon = ModuleIcon.DISPLAY,
                 title = colorOsUiTr("后台虚拟屏兼容补丁", "Virtual display patch"),
-                summary = colorOsUiTr("保留后台任务触控与内容隔离标志", "Preserves background task touch & content isolation flags"),
-                trailingContent = {
-                    ValueTrailing(
-                        flagLabel(settings.virtualDisplayPatchEnabled, isZh),
-                        if (settings.virtualDisplayPatchEnabled) tokens.primary else tokens.onSurfaceVariant,
-                    )
-                },
+                summary = colorOsUiTr("保留后台触控与内容隔离标志", "Keep touch & isolation flags"),
+                status = flagLabel(settings.virtualDisplayPatchEnabled, isZh),
+                active = settings.virtualDisplayPatchEnabled,
                 onClick = { onNavigate(ColorOsRoute.SYSTEM_GUARDS) },
             )
             ThetaDivider()
-            ThetaLinkRow(
-                leadingContent = { PluginGlyph(ModuleIcon.MEMORY) },
+            ModuleLink(
+                icon = ModuleIcon.MEMORY,
                 title = colorOsUiTr("闪记与个人资料", "AI Memory & personal"),
                 summary = colorOsUiTr("小布闪记、便签、账单与行程", "ColorOS AI Memory, notes, bills & trips"),
-                trailingContent = {
-                    ValueTrailing(
-                        if (isZh) "闪记${flagLabel(settings.aiMemoryEnabled, true)}" else flagLabel(settings.aiMemoryEnabled, false),
-                        if (settings.aiMemoryEnabled) tokens.primary else tokens.onSurfaceVariant,
-                    )
-                },
+                status = if (isZh) "闪记${flagLabel(settings.aiMemoryEnabled, true)}" else flagLabel(settings.aiMemoryEnabled, false),
+                active = settings.aiMemoryEnabled,
                 onClick = { onNavigate(ColorOsRoute.AI_MEMORY) },
             )
             ThetaDivider()
@@ -663,7 +652,7 @@ private fun WakeupSubPage(
             )
             ThetaDivider()
             ThetaSwitchRow(
-                title = colorOsUiTr("长按导航条使用 Google 一圈即搜", "Google Circle to Search on nav long-press"),
+                title = colorOsUiTr("长按导航条一圈即搜", "Google Circle to Search on nav long-press"),
                 subtitle = colorOsUiTr(
                     "系统可能将屏幕内容提供给 Google。需要 Google 应用和系统识屏服务，不可用时保留原操作。",
                     "The system may send screen contents to Google. Requires Google app and system screen search; falls back when unavailable.",
@@ -1000,18 +989,39 @@ private fun FeedbackStrip(message: String, isError: Boolean) {
 }
 
 @Composable
-private fun ValueTrailing(text: String, color: Color) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        ThetaText(
-            text = text,
-            role = ThetaTextRole.LABEL_MEDIUM,
-            color = color,
-            maxLines = 1,
+private fun ModuleLink(
+    icon: ModuleIcon,
+    title: String,
+    summary: String,
+    status: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val inlineStatus = maxWidth < 320.dp * LocalDensity.current.fontScale
+        val tokens = ThetaUi.tokens
+        ThetaLinkRow(
+            title = title,
+            summary = if (inlineStatus) "$status · $summary" else summary,
+            leadingContent = { PluginGlyph(icon) },
+            trailingContent = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (!inlineStatus) {
+                        ThetaText(
+                            text = status,
+                            role = ThetaTextRole.LABEL_MEDIUM,
+                            color = if (active) tokens.primary else tokens.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    PluginGlyph(ModuleIcon.NEXT, tokens.onSurfaceVariant, 16.dp)
+                }
+            },
+            onClick = onClick,
         )
-        PluginGlyph(ModuleIcon.NEXT, ThetaUi.tokens.onSurfaceVariant, 16.dp)
     }
 }
 
